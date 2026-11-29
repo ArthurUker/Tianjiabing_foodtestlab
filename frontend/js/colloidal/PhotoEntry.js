@@ -10,10 +10,7 @@ import { createCandidateTrial, isFieldTrialPage } from './CandidateTrial.js';
 
 // 结果录入方式收敛到原有“检测结果”下拉：手工（合格/不合格）+ 两个照片选项。
 // 识别在服务端执行（Node 队列 + 常驻 Python 进程），浏览器只负责上传原图与展示回执。
-const PHOTO_UPLOAD = '__photo_upload__';
-const PHOTO_CAMERA = '__photo_camera__';
 const MANUAL_TRIPLEX = '__manual_triplex__';
-const PHOTO_OPTIONS = [[PHOTO_UPLOAD, '上传照片识别'], [PHOTO_CAMERA, '拍照识别']];
 // 记住上次选择的摄像头（外置/内置），下次打开拍照直接沿用。
 const CAMERA_STORE = 'colloidal.cameraDeviceId';
 const RESULT_VALUES = ['合格', '不合格'];
@@ -78,7 +75,6 @@ export function resultOptionsFor(project) {
     const mode = !project ? 'manual' : project.channels.length === 3 ? 'triplex' : 'single';
     if (mode === 'triplex') return { mode, selected: MANUAL_TRIPLEX, items: [[MANUAL_TRIPLEX, '手工录入三项']] };
     const items = [['', '请选择'], ...RESULT_VALUES.map(value => [value, value])];
-    if (mode === 'single') items.push(...PHOTO_OPTIONS);
     return { mode, selected: '', items };
 }
 
@@ -149,9 +145,6 @@ export class PhotoEntry {
         this.fileInput.addEventListener('change', () => this.choose(this.fileInput.files[0], 'upload'));
         this.cameraInput.addEventListener('change', () => this.choose(this.cameraInput.files[0], 'camera'));
         // 取消选择时把下拉恢复到原来的结果，避免停在“上传照片识别”这种没有结果的状态。
-        const resetPick = () => { if (PHOTO_OPTIONS.some(([v]) => v === this.resultSelect.value)) this.resultSelect.value = this.previousValue || ''; };
-        this.fileInput.addEventListener('cancel', resetPick);
-        this.cameraInput.addEventListener('cancel', resetPick);
         inline.append(this.thumb, this.status, this.fallbackButton, this.fileInput, this.cameraInput);
         this.resultField?.append(inline);
 
@@ -164,16 +157,19 @@ export class PhotoEntry {
 
         const ordinal = [...this.form.querySelectorAll('[data-test-point]')].indexOf(this.point);
         this.recoveryKey = `colloidal-entry::${this.scope}::${this.module.moduleName}::${ordinal}`;
+        // 拍照/上传与手工结果二选一：入口独立于下拉，避免把“识别动作”混进结果选项。
+        this.photoEntryActions = el('span', '', { class: 'colloidal-photo-entry-actions' });
+        this.captureButton = el('button', '拍照自动识别', { type: 'button', class: 'colloidal-action' });
+        this.captureButton.addEventListener('click', () => { this.previousValue = this.resultSelect.value; this.pick('camera'); });
+        this.uploadLink = el('button', '或上传照片', { type: 'button', class: 'colloidal-link' });
+        this.uploadLink.addEventListener('click', () => { this.previousValue = this.resultSelect.value; this.pick('upload'); });
+        this.photoEntryActions.append(this.captureButton, this.uploadLink);
+        inline.append(this.photoEntryActions);
         this.restoreButton = el('button', '恢复上次未完成的照片录入', { type: 'button', class: 'colloidal-link' });
         this.restoreButton.addEventListener('click', () => this.restore());
         this.restoreButton.hidden = !sessionStorage.getItem(this.recoveryKey);
         inline.append(this.restoreButton);
-        this.resultChangeHandler = () => {
-            const value = this.resultSelect.value;
-            if (!PHOTO_OPTIONS.some(([v]) => v === value)) { this.previousValue = value; return; }
-            // 选完照片选项后先打开选择框，等真正选到文件再回退下拉，避免“刚选就跳回去”的错觉。
-            this.pick(value === PHOTO_CAMERA ? 'camera' : 'upload', true);
-        };
+        this.resultChangeHandler = () => { this.previousValue = this.resultSelect.value; };
         this.resultFocusHandler = () => { this.previousValue = this.resultSelect.value; };
         this.resultSelect.addEventListener('change', this.resultChangeHandler);
         this.resultSelect.addEventListener('focus', this.resultFocusHandler);
@@ -510,6 +506,7 @@ export class PhotoEntry {
         // 三联该字段整块隐藏，不能再参与原生必填校验（隐藏的 required 会阻止提交）。
         // 人工判读（project 为 null）仍必须明确选择合格/不合格。
         this.resultSelect.required = !triplex;
+        if (this.photoEntryActions) this.photoEntryActions.hidden = !project || triplex;
         // 三联没有单一“合格/不合格”：整块隐藏检测结果字段，状态/预览移到通道区。
         this.resultField.hidden = !!triplex;
         if (triplex) this.channelRow.appendChild(this.inline);
@@ -708,7 +705,6 @@ export class PhotoEntry {
         if (!this.entry && !triplex) return null;
         const missing = this.missingContext();
         if (missing) throw new Error(`请先填写${missing}再保存`);
-        if (PHOTO_OPTIONS.some(([v]) => v === this.resultSelect.value)) throw new Error('请先完成照片识别，或直接选择合格／不合格');
         const manualResults = {};
         let mode = 'manual';
         if (triplex) {
