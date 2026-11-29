@@ -22,6 +22,7 @@ import { oilLevelOf, isOilPass } from '../core/conclusionVerdict.js';
 // 页面入口通过 main.js 的版本参数触发整棵 ESM 图重新加载；静态依赖不要带查询串，
 // 否则浏览器可用但 Jest/Node 无法解析该模块路径。
 import { attachPhotoEntries, addPhotoDetails } from '../colloidal/PhotoEntry.js';
+import { isFieldTrialPage } from '../colloidal/CandidateTrial.js';
 
 export class GenericTestModule {
     constructor(config) {
@@ -74,6 +75,7 @@ export class GenericTestModule {
         }
 
         attachPhotoEntries(this);
+        if (form && !this.isQuickAccess && this.hasFieldTrialSave()) this.setupFieldTrialSave(form);
         document.getElementById(this.tableId)?.addEventListener('click', async (e) => {
             const deleteBtn = e.target.closest('.btn-delete');
             if (deleteBtn) {
@@ -1185,9 +1187,61 @@ export class GenericTestModule {
         attachPhotoEntries(this);
     }
 
+    hasFieldTrialSave() {
+        return ['pesticide', 'leanMeat'].includes(this.moduleName) && isFieldTrialPage();
+    }
+
+    setupFieldTrialSave(form) {
+        const button = form.querySelector('button[type="submit"]');
+        if (!button || form.querySelector('[data-field-save-status]')) return;
+        form.noValidate = true;
+        button.textContent = '保存试用';
+        const status = document.createElement('p');
+        status.dataset.fieldSaveStatus = '';
+        status.setAttribute('role', 'status');
+        status.className = 'colloidal-status mt-2';
+        status.textContent = '拍照或上传后可保存试用记录，并在验收总览查看。';
+        button.closest('div').after(status);
+    }
+
+    async saveFieldTrial(form) {
+        const status = form.querySelector('[data-field-save-status]');
+        const button = form.querySelector('button[type="submit"]');
+        const panels = [...form.querySelectorAll('[data-test-point]')]
+            .map(point => this.photoEntries?.get(point)?.candidateTrial).filter(Boolean);
+        if (panels.some(panel => panel.pending)) {
+            status.textContent = '照片正在识别，等出现归档编号后再点保存。';
+            return;
+        }
+        const ids = [...new Set(panels.flatMap(panel => panel.fieldCaptures))];
+        if (!ids.length) {
+            status.textContent = '本页还没有已归档的试用照片，请先拍照或上传。';
+            return;
+        }
+        this._submitting = true;
+        button.disabled = true;
+        status.textContent = '正在保存试用记录…';
+        try {
+            const { saved } = await this.storage.requestOnlineResource('/api/colloidal/field-trial-confirmation', {
+                method: 'POST', body: JSON.stringify({ ids }),
+            });
+            const link = document.createElement('a');
+            link.href = '/field-review#' + encodeURIComponent(ids.at(-1));
+            link.className = 'colloidal-link';
+            link.textContent = '查看验收总览';
+            status.replaceChildren(`已保存 ${saved} 张试用照片 · 最新编号 ${ids.at(-1).slice(0, 8)} · `, link);
+        } catch (error) {
+            status.textContent = `试用保存未完成：${error.message || '请重试'}`;
+        } finally {
+            button.disabled = false;
+            this._submitting = false;
+        }
+    }
+
     async handleSubmit(e) {
         e.preventDefault();
         if (this._submitting) return;
+        if (this.hasFieldTrialSave()) return this.saveFieldTrial(e.currentTarget);
         // FIX-15: viewer/guest 越权新增检测记录拦截（事件处理层纵深防御）。
         // 视觉层隐藏"新增"入口不可信，这里在提交前再次校验 records:create 权限。
         if (!permissionService.hasPermission('records:create')) {

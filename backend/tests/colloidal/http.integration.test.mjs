@@ -15,11 +15,14 @@ import { PIPELINE, PROJECTS } from '../../lib/colloidalReader.js';
 import { purgeOriginals } from '../../lib/colloidalRetention.js';
 import { createRecordRoutes } from '../../routes/recordRoutes.js';
 import { appendProcessEvents, processEvent } from '../../lib/colloidalProcessLog.js';
+import { createColloidalCandidateTrial } from '../../lib/colloidalCandidateTrial.js';
 
 const dbUrl = process.env.COLLOIDAL_TEST_DATABASE_URL;
 const enabled = Boolean(dbUrl);
 let prisma, server, base, root, users = {}, dbs = {}, codes;
-let browser;
+let browser, candidateTrial;
+const trialOriginals = process.env.COLLOIDAL_TEST_TRIAL_ORIGINALS;
+const trialPhoneOriginals = process.env.COLLOIDAL_TEST_TRIAL_PHONE_ORIGINALS;
 // Camera/UI workflow tests use deterministic recognizer receipts; optical
 // equivalence is a separate Python-core check, not a claim about these frames.
 let recognitionOverride = null;
@@ -56,6 +59,10 @@ before(async () => {
     const [{ data_directory: directory }] = await prisma.$queryRawUnsafe('SHOW data_directory');
     assert.ok(directory.includes('/.cache/colloidal-integration-'), 'Refuse a database outside this task fixture');
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'colloidal-photo-fixture-'));
+    if (trialOriginals) {
+        candidateTrial = createColloidalCandidateTrial(process.env, root);
+        assert.ok(candidateTrial);
+    }
     const stamp = crypto.randomBytes(4).toString('hex'); codes = { a: `cg-a-${stamp}`, b: `cg-b-${stamp}` };
     for (const [key, code] of Object.entries(codes)) {
         await provisionSchool({ prisma, code, name: `胶体金隔离测试${key}`, adminUsername: 'fixturemanager', adminPassword: crypto.randomBytes(24).toString('hex'), databaseUrl: dbUrl });
@@ -71,12 +78,13 @@ before(async () => {
         req.tenantSchema = schemaNameOf(codes[tenant]); req.user = { userId: req.userId, role, schoolCode: codes[tenant] }; next();
     };
     const app = express(); app.use(express.json({ limit: '32kb' }));
-    const routeOptions = { authenticateUser, authorizeRoles: guards.authorizeRoles, requireEditorOrAbove: guards.requireEditorOrAbove, requireGuestReadOnly: (req, res, next) => { req.guestVisibleTypes = ['pesticide', 'leanMeat']; next(); }, storageRoot: () => root,
+    const routeOptions = { authenticateUser, authorizeRoles: guards.authorizeRoles, requireEditorOrAbove: guards.requireEditorOrAbove, requireGuestReadOnly: (req, res, next) => { req.guestVisibleTypes = ['pesticide', 'leanMeat']; next(); }, storageRoot: () => root, candidateTrial: candidateTrial || null,
         recognizer: () => ({ enqueue: async ({ projectId, onEvent }) => {
             await onEvent?.('algorithm_dispatched', 'started', { wait_ms: 1 });
             return recognitionOverride ? recognitionOverride(projectId) : rawResult(projectId);
         }, status: () => ({ fixture: true }) }) };
     app.use('/api/colloidal', createColloidalRoutes(routeOptions));
+    app.use('/api/colloidal-disabled', createColloidalRoutes({ ...routeOptions, candidateTrial: null }));
     app.use(createRecordRoutes({ ...routeOptions, idempotencyMiddleware: (req, res, next) => next() }));
     if (process.env.COLLOIDAL_BROWSER_MODULE) {
         app.get('/ui', (req, res) => res.type('html').send(fixturePage(codes.a)));
@@ -98,11 +106,143 @@ after(async () => {
     if (!enabled) return;
     if (browser) await browser.close();
     if (server) await new Promise(resolve => server.close(resolve));
+    candidateTrial?.shutdown();
     await disconnectAllTenantClients();
     if (prisma) await prisma.$disconnect();
     if (root) await fs.rm(root, { recursive: true, force: true });
 });
 const check = (name, fn) => test(name, { skip: !enabled }, fn);
+
+check('candidate trial is unavailable without explicit local configuration and in production', async () => {
+    assert.equal((await request('/api/colloidal-disabled/state')).data.candidateTrial, undefined);
+    assert.equal((await request('/api/colloidal-disabled/candidate-trial/lead', png, { binary: true })).status, 404);
+    assert.equal(createColloidalCandidateTrial({
+        NODE_ENV: 'production', COLLOIDAL_D1_TRIAL_BUNDLE: '/tmp/bundle', COLLOIDAL_D1_TRIAL_PYTHON: '/tmp/python',
+    }), null);
+});
+
+const trialSingle = '21761830748e206636b2dba381676646292cef175ae166cf1ae3a8f02006a597';
+const trialTriplex = '01e4fbe046a0af0629d158c4f98cf39f3680289600b611e427d70390750cb351';
+const trialMultiple = '8da05fc748a4e19ae49613f3e087225bda684bc04492e6fd95aa86d545c50865';
+const trialTwoTriplex = '3433a68c678d3b859f82395928f9c76d7338e30f26f60df71cdfd50dc07fc5de';
+const trialFile = sha => path.join(trialOriginals, sha);
+
+test('real D1 trial checks permissions, preserves source bytes and creates no business data', { skip: !enabled || !trialOriginals }, async () => {
+    const counts = async () => Promise.all([dbs.a.colloidalEntry.count(), dbs.a.colloidalAttempt.count(), dbs.a.testRecord.count()]);
+    const beforeCounts = await counts();
+    const beforeFiles = await fs.readdir(root);
+    assert.equal((await request('/api/colloidal/state')).data.candidateTrial, true);
+    const run = async (project, bytes, options = {}) => request(`/api/colloidal/candidate-trial/${project}`, bytes, { binary: true, ...options });
+    const original = await fs.readFile(trialFile(trialSingle));
+    assert.equal((await run('carbofuran', original, { anonymous: true })).status, 401);
+    assert.equal((await run('carbofuran', original, { role: 'viewer' })).status, 403);
+    assert.equal((await run('unknown', original)).status, 400);
+    assert.equal((await run('carbofuran', Buffer.from('not an image'))).status, 400);
+    const decode = await run('carbofuran', png);
+    assert.equal(decode.data.result.status, 'decode_failed', JSON.stringify(decode.data));
+    for (const [project, sha, expected, channelCount, guidance = null] of [
+        ['carbofuran', trialSingle, 'measured', 1],
+        ['lean_meat_triplex', trialTriplex, 'measured', 3],
+        ['lean_meat_triplex', trialMultiple, 'multiple_cards', 0],
+        ['lean_meat_triplex', trialTwoTriplex, 'direction_or_structure_unverified', 0, 'separated_triplex_layouts'],
+        ['carbofuran', trialTriplex, 'structure_mismatch', 0],
+    ]) {
+        const bytes = await fs.readFile(trialFile(sha));
+        assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), sha);
+        const response = await run(project, bytes);
+        assert.equal(response.status, 200, JSON.stringify(response.data));
+        const { result } = response.data;
+        assert.equal(result.status, expected);
+        assert.equal(result.production_approved, false);
+        assert.equal(result.final_result, null);
+        assert.equal(result.guidance, guidance);
+        assert.equal(result.channels.length, channelCount);
+        assert.equal(result.matched_well_indices.length, channelCount);
+        assert.equal(new Set(result.matched_well_indices).size, channelCount);
+        assert.ok(result.matched_well_indices.every(index => result.wells[index]?.length === 4));
+        if (channelCount) {
+            assert.equal(result.windows.length, channelCount);
+            assert.ok(result.channels.every(channel => channel.final_result === null && Number.isFinite(channel.c)));
+        }
+    }
+    assert.deepEqual(await counts(), beforeCounts);
+    assert.deepEqual(await fs.readdir(root), beforeFiles);
+    assert.deepEqual(await fs.readFile(trialFile(trialSingle)), original);
+});
+
+test('browser business form shows D1 preview without filling the formal result', {
+    skip: !enabled || !trialOriginals || !process.env.COLLOIDAL_BROWSER_MODULE,
+}, async () => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    try {
+        await page.goto(`${base}/ui?school=${codes.a}`);
+        const trial = page.locator('[data-colloidal-candidate-trial]');
+        await trial.locator('summary').click();
+        await trial.locator('input').first().setInputFiles({ name: 'single.jpg', mimeType: 'image/jpeg', buffer: await fs.readFile(trialFile(trialSingle)) });
+        await trial.getByText('已定位并读取检测窗', { exact: true }).waitFor();
+        assert.equal(await trial.locator('.colloidal-trial-window').count(), 1);
+        assert.equal(await trial.locator('.colloidal-trial-well').count(), 1);
+        assert.equal(await trial.locator('.colloidal-trial-results li').count(), 1);
+        assert.equal(await page.locator('select[name=result]').inputValue(), '');
+        const photoState = await page.evaluate(() => {
+            const photo = window.fixtureModule.photoEntries.get(document.querySelector('[data-test-point]'));
+            return [photo.entry, photo.attemptId, photo.result];
+        });
+        assert.deepEqual(photoState, [null, null, null]);
+        await page.locator('select[name=batchNo]').selectOption('水胺硫磷-胶体金检测卡');
+        assert.equal(await trial.locator('.colloidal-trial-results li').count(), 0);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    } finally { await page.close(); }
+});
+
+test('real phone photos retain measured channels and explain unobservable channels', {
+    skip: !enabled || !trialOriginals || !trialPhoneOriginals,
+}, async () => {
+    for (const [sha, channel, reason] of [
+        ['b23e1ac8a3868b6ef9db1ce0c68b6051b9d77158474ae87fc87fbc0307547006', 'salbutamol', 'weak_continuous_band'],
+        ['5c739a9995447aa84a3357771ec4114295a4e065a8fd62d2c43e7069df0ef61f', 'ractopamine', 'clipped_background'],
+        ['7fdc725d4fe3a17a37a1329bfd3e3c3b5dc6fc44d5f02c5a5dd2d471c237e78e', 'clenbuterol', 'weak_continuous_band'],
+    ]) {
+        const bytes = await fs.readFile(path.join(trialPhoneOriginals, sha));
+        assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), sha);
+        const response = await request('/api/colloidal/candidate-trial/lean_meat_triplex', bytes, { binary: true });
+        assert.equal(response.status, 200, JSON.stringify(response.data));
+        const { result } = response.data;
+        assert.equal(result.status, 'partial_measurement');
+        assert.equal(result.channels.length, 3);
+        assert.equal(result.final_result, null);
+        const unobservable = result.channels.find(c => c.id === channel);
+        assert.equal(unobservable.quality_reason, reason);
+        assert.equal(unobservable.t_visible, null);
+        assert.equal(unobservable.image_result, null);
+        assert.equal(result.channels.filter(c => c.quality_reason === null).length, 2);
+    }
+});
+
+check('explicitly experimental receipts cannot create a formal verdict', async () => {
+    const e = await entry('lead'), a = id();
+    assert.equal((await request(`/entries/${e}/attempts`, {
+        id: a, inputMode: 'auto', source: 'upload', elapsedSeconds: 360, timeSource: 'operator_reported', filename: 'pilot.png',
+    })).status, 201);
+    assert.equal((await request(`/attempts/${a}/photo`, png, { method: 'PUT', binary: true })).status, 200);
+
+    const receipt = { ...rawResult('lead'), production_approved: false, final_result: null };
+    const submitted = await request(`/attempts/${a}/result`, receipt, { method: 'PUT' });
+    assert.equal(submitted.status, 422, JSON.stringify(submitted.data));
+    assert.equal(submitted.data.code, 'EXPERIMENTAL_RESULT');
+
+    recognitionOverride = () => receipt;
+    try {
+        const recognized = await request(`/attempts/${a}/recognize`, {});
+        assert.equal(recognized.status, 422, JSON.stringify(recognized.data));
+        assert.equal(recognized.data.code, 'EXPERIMENTAL_RESULT');
+    } finally { recognitionOverride = null; }
+
+    assert.equal((await dbs.a.colloidalAttempt.findUnique({ where: { id: a } })).completed_at, null);
+    const retry = await request(`/attempts/${a}/recognize`, {});
+    assert.equal(retry.status, 200, JSON.stringify(retry.data));
+    assert.equal(retry.data.result.channels[0].final_result, 'negative');
+});
 
 check('recognition process log preserves acquisition, queue, algorithm and verdict, across manual fallback and tenant boundaries', async () => {
     const e = await entry('carbofuran'), a = id(), at = new Date().toISOString();
@@ -395,11 +535,11 @@ test('browser triplex form saves three channels and shares one original photo', 
     recognitionOverride = null;
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.goto(`${base}/ui-lean?school=${codes.a}`); await page.waitForFunction(() => window.fixtureModule);
+    await page.locator('select[name=batchNo]').selectOption('瘦肉精三联-胶体金检测卡');
     assert.equal(await page.evaluate(() => {
         const point = document.querySelector('[data-test-point]');
-        return point.querySelector('[data-colloidal-timed]').getBoundingClientRect().width >= point.getBoundingClientRect().width * .9;
+        return point.querySelector('.colloidal-channels').getBoundingClientRect().width >= point.getBoundingClientRect().width * .9;
     }), true, 'Photo entry must use the full mobile form width');
-    await page.locator('select[name=batchNo]').selectOption('瘦肉精三联-胶体金检测卡');
     await page.locator('[data-colloidal-inline] input[type=file]').first().setInputFiles(path.resolve('.cache/colloidal-integration-20261019/triplex-all-valid.png'));
     await page.waitForFunction(() => window.fixtureModule.photoEntries.get(document.querySelector('[data-test-point]')).result?.eligible, null, { timeout: 180000 });
     const entryId = await page.evaluate(() => window.fixtureModule.photoEntries.get(document.querySelector('[data-test-point]')).entry.id);
@@ -443,7 +583,7 @@ test('browser access layer discards in-flight response after identity changes', 
 async function openTimedPage(lean = false) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.clock.install();
-    await page.goto(`${base}/${lean ? 'ui-lean' : 'ui'}?school=${codes.a}`);
+    await page.goto(`${base}/${lean ? 'ui-lean' : 'ui'}?school=${codes.a}&legacyTimed=1`);
     await page.waitForFunction(() => window.fixtureModule);
     if (lean) await page.locator('select[name=batchNo]').selectOption('瘦肉精三联-胶体金检测卡');
     await page.getByRole('button', { name: '开始自动检测（3次采样）', exact: true }).click();
@@ -535,7 +675,7 @@ timedBrowserTest('browser timed missed deadlines never produce three catch-up ph
 timedBrowserTest('browser timed requires complete information and handles camera permission rejection', async () => {
     const page = await browser.newPage();
     try {
-        await page.goto(`${base}/ui?school=${codes.a}`); await page.waitForFunction(() => window.fixtureModule);
+        await page.goto(`${base}/ui?school=${codes.a}&legacyTimed=1`); await page.waitForFunction(() => window.fixtureModule);
         await page.locator('input[name=inspector]').fill('');
         await page.getByRole('button', { name: '开始自动检测（3次采样）', exact: true }).click();
         assert.ok((await page.locator('[data-colloidal-timed]').textContent()).includes('请先填写检测员'));
@@ -591,5 +731,12 @@ function fixturePage(school) {
     <div style="max-width:100%;overflow-x:auto"><table><tbody id="pesticideRecords"></tbody></table></div>
     <script type="module">localStorage.setItem('auth_token__${school}','local-colloidal-fixture');localStorage.setItem('current_user__${school}',JSON.stringify({id:'fixture-user',role:'operator'}));
     const {permissionService}=await import('/js/services/PermissionService.js');permissionService.hasPermission=()=>true;
-    const {GenericTestModule}=await import('/js/modules/GenericTest.js');window.fixtureModule=new GenericTestModule({moduleName:'pesticide',formId:'pesticideTestForm',tableId:'pesticideRecords'});</script></body></html>`;
+    const {GenericTestModule}=await import('/js/modules/GenericTest.js');
+    const fixtureModule=new GenericTestModule({moduleName:'pesticide',formId:'pesticideTestForm',tableId:'pesticideRecords'});
+    // The production form uses single-photo input. Exercise legacy sampling only in this fixture.
+    if(new URLSearchParams(location.search).get('legacyTimed')==='1'){
+        const photoEntry=fixtureModule.photoEntries.get(document.querySelector('[data-test-point]'));
+        photoEntry.buildTimedSampling();photoEntry.update();
+    }
+    window.fixtureModule=fixtureModule;</script></body></html>`;
 }

@@ -6,6 +6,7 @@ import { TimedSampling } from './TimedSampling.js';
 import { formatElapsed, samplingPlan } from './sampling.js';
 import { CameraView } from './CameraView.js';
 import { cameraEvent, processLogPanel } from './ProcessLog.js';
+import { createCandidateTrial, isFieldTrialPage } from './CandidateTrial.js';
 
 // 结果录入方式收敛到原有“检测结果”下拉：手工（合格/不合格）+ 两个照片选项。
 // 识别在服务端执行（Node 队列 + 常驻 Python 进程），浏览器只负责上传原图与展示回执。
@@ -100,6 +101,8 @@ export class PhotoEntry {
         this.timed = null;
         this.timedResults = new Map();
         this.buildProcessLog();
+        this.candidateTrial = createCandidateTrial({ module, api: (suffix, options) => this.api(suffix, options) });
+        this.point.append(this.candidateTrial.root);
         this.projectChangeHandler = () => this.update();
         this.projectSelect.addEventListener('change', this.projectChangeHandler);
         // 学校定制可能在模块构造后重建选项：保持三联可选，不覆盖学校既有配置。
@@ -491,6 +494,7 @@ export class PhotoEntry {
     update() {
         if (this.busy || this.timed?.active) return;
         const project = this.project;
+        this.candidateTrial?.setProject(project);
         if (this.timed) this.timed.root.hidden = !project;
         const triplex = project?.channels.length === 3;
         this.syncResultOptions(project);
@@ -551,6 +555,11 @@ export class PhotoEntry {
         if (!file) return;
         if (this.busy) return;
         if (file.size === 0 || file.size > 15 * 1024 * 1024) { this.say('请选择15MB以内的原始照片。'); return; }
+        if (isFieldTrialPage()) {
+            if (!this.project) { this.say('请先选择支持照片识别的项目。'); return; }
+            this.resultSelect.value = this.previousValue || '';
+            return this.candidateTrial.inspectFieldPhoto(file);
+        }
         if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
         this.file = file; this.source = source; this.invalidateResult();
         this.captureEvents = [...(source === 'camera' ? this.captureEvents || [] : []), cameraEvent('file_selected', { bytes: file.size })];
@@ -734,6 +743,7 @@ export class PhotoEntry {
         this.resultSelect?.removeEventListener('change', this.resultChangeHandler);
         this.resultSelect?.removeEventListener('focus', this.resultFocusHandler);
         this.optionObserver?.disconnect();
+        this.candidateTrial?.destroy();
         if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
         this.resultField?.querySelector('[data-colloidal-inline]')?.remove();
         this.channelRow.remove();
@@ -750,6 +760,7 @@ export function attachPhotoEntries(module) {
             point.querySelectorAll('[data-colloidal-inline]').forEach(node => node.remove());
             point.querySelectorAll('[data-colloidal-timed]').forEach(node => node.remove());
             point.querySelectorAll('[data-colloidal-process]').forEach(node => node.remove());
+            point.querySelectorAll('[data-colloidal-candidate-trial]').forEach(node => node.remove());
             module.photoEntries.set(point, new PhotoEntry(module, point));
         }
     }

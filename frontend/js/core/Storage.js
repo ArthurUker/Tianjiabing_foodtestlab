@@ -379,7 +379,9 @@ export class StorageService {
             const response = await fetch(url.href, { ...request, headers: { ...this.getAuthHeaders(), ...(request.headers || {}) }, signal: controller.signal });
             if (!response.ok) {
                 const body = await response.json().catch(() => ({}));
-                throw Object.assign(new Error(body.error || `请求失败（${response.status}）`), { status: response.status, code: body.code });
+                throw Object.assign(new Error(body.error || `请求失败（${response.status}）`), {
+                    status: response.status, code: body.code, fieldCaptureId: body.field_capture_id,
+                });
             }
             const data = responseType === 'blob' ? await response.blob() : await response.json();
             if (resolveSyncScope().scopeId !== this._scopeFingerprint) throw new Error('账号或学校已改变，已丢弃原会话响应');

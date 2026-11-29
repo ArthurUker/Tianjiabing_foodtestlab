@@ -18,7 +18,7 @@
 2026-11-10 的实际膜窗、二维色带和不可确定状态详见 [视觉特征优化与复放](COLLOIDAL_VISUAL_FEATURE_OPTIMIZATION_20261110.md)。
 `card1`（2026-11-05）增加完整卡壳与膜窗边界约束、三联高亮背景的受限 presence 判读、
 原图坐标映射及重试日志修复；详见 [同图重放审查与结果](COLLOIDAL_ALGORITHM_OPTIMIZATION_20261105.md)。
-八个核心模块通过 `hashes` 校验，五个服务端适配文件通过 `adapter_hashes` 校验，
+八个核心模块通过 `hashes` 校验，七个服务端适配文件通过 `adapter_hashes` 校验，
 部署时必须同时匹配，不能仅凭相同版本号认定运行内容一致。
 
 向已有 Python 依赖的运行目录同步已验证发布包（不重启服务）：
@@ -38,8 +38,10 @@ python3 scripts/sync-colloidal-runtime.py --target /path/to/recognizer
 进程内加载固定 v5 核心与原生 NumPy / SciPy / Pillow / OpenCV，返回与浏览器版结构一致的识别回执。
 浏览器只负责上传原图、调用 `POST /api/colloidal/attempts/:id/recognize` 并展示结果。
 
-- 安装/修复运行时：`sudo bash scripts/install-colloidal-recognizer.sh`（固定版本 manylinux wheel，安装到数据盘，不进 Git）
+- 新建运行时：`bash scripts/install-colloidal-recognizer.sh /absolute/path/to/new-runtime`（固定版本 manylinux wheel，解包到独立目录的 `site-packages`；核心由 Git 中的 `core.json` 展开）。先独立验证再评估切换；脚本不覆盖已有运行目录、不切换服务。
 - 运行目录：默认 `/mnt/datadisk0/foodsentinel/recognizer`，可用 `COLLOIDAL_RECOGNIZER_HOME` 覆盖
+- 默认解释器为 `python3`，Node/Worker 从运行目录加载 `site-packages` 和 `core`；不能用源码目录下裸跑 `python3 -c "import server_entry"` 判定服务器运行状态。独立验证可向运行目录的 `worker.py` 投递 `{"id":"smoke","op":"ping"}`，检查 `ready` 和 `pong`；随后仍须实际照片验收。
+- 当前生产默认只走固定 v5 服务端核心，不要求学习权重。a/b/c/hybrid 和学习定位受本地实验开关限制；D1 无定位板候选有独立包及入口，新装 v5 或更新业务代码不会启用 D1。
 - 队列：Node 内存 FIFO，并发 1，上限 50，单张超时 90 秒，失败重试 1 次；状态见 `GET /api/colloidal/recognition`
 - 进程不监听端口、不连数据库；崩溃后由下一次识别或服务启动自动拉起
 - 已移除的浏览器方案：`frontend/js/colloidal/reader.worker.js`、`frontend/vendor/colloidal/runtime/`（约 41 MiB）、

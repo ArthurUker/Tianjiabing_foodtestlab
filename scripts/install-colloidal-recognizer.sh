@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# 安装/修复服务端识别运行时（胶体金 v5）。
-# 仅 Node 后端使用：无端口、无数据库访问；安装目录默认在数据盘。
-# 用法： sudo bash scripts/install-colloidal-recognizer.sh [安装目录]
+# 生成新的服务端识别运行目录（胶体金 v5），无端口、无数据库访问。
+# 用法： bash scripts/install-colloidal-recognizer.sh /absolute/path/to/new-runtime
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET="${1:-/mnt/datadisk0/foodsentinel/recognizer}"
+TARGET="${1:-}"
 PY="${PYTHON_BIN:-python3}"
+if [[ "$TARGET" != /* || -e "$TARGET" || -L "$TARGET" ]]; then
+  echo '请指定尚不存在的绝对路径作为安装目录；不就地覆盖正在使用的运行时。' >&2
+  exit 1
+fi
+if [[ ! -f "$ROOT/scripts/sync-colloidal-runtime.py" ]]; then
+  echo '缺少运行时导出工具 scripts/sync-colloidal-runtime.py，请同步完整发布源码。' >&2
+  exit 1
+fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -42,11 +49,16 @@ fetch opencv-python-headless 4.11.0.86 abi3
 echo "==> 展开固定提交的识别核心"
 "$PY" "$ROOT/scripts/sync-colloidal-runtime.py" --target "$TARGET"
 
-if id foodsentinel >/dev/null 2>&1; then
+if [[ "$EUID" -eq 0 ]] && id foodsentinel >/dev/null 2>&1; then
   chown -R foodsentinel:foodsentinel "$TARGET"
 fi
 chmod -R a+rX "$TARGET"
 
 echo "==> 冒烟测试"
-echo '{"op":"ping"}' | COLLOIDAL_RECOGNIZER_HOME="$TARGET" "$PY" "$TARGET/worker.py" | tail -2
+echo '{"id":"install-smoke","op":"ping"}' | COLLOIDAL_RECOGNIZER_HOME="$TARGET" NODE_ENV=production "$PY" -s -B "$TARGET/worker.py" |
+  "$PY" -c 'import json, sys
+rows = [json.loads(line) for line in sys.stdin if line.strip()]
+if not any(row.get("ready") is True for row in rows) or not any(row.get("id") == "install-smoke" and row.get("pong") is True for row in rows):
+    sys.exit("Worker 未通过 ready/pong 验证")
+print(json.dumps(rows, ensure_ascii=False))'
 echo "==> 完成。服务端环境变量：COLLOIDAL_RECOGNIZER_HOME=$TARGET"

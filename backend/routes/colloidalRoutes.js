@@ -6,6 +6,7 @@ import { PROJECTS, PIPELINE, CORE_COMMIT, projectById, uuid, fail, digest, canon
 import { buildRecordPayload } from '../lib/recordNormalize.js';
 import { finalizeColloidalEntry } from '../modules/ColloidalEntryService.js';
 import { colloidalRecognizer } from '../lib/colloidalRecognizer.js';
+import { createColloidalCandidateTrial } from '../lib/colloidalCandidateTrial.js';
 import { startSampling, finishSampling, lockSamplingEntry, samplingCaptureData, sameSamplingContext } from '../lib/colloidalSampling.js';
 import { SAMPLING_PLANS, samplingSummary } from '../../frontend/js/colloidal/sampling.js';
 import { processEvent, clientProcessEvents, appendProcessEvents, algorithmProcessEvents } from '../lib/colloidalProcessLog.js';
@@ -36,7 +37,8 @@ const archiveTrainingPhoto = async (req, attempt, entry, bytes, kind) => {
             capturedAt: attempt.captured_at || attempt.created_at } });
 };
 
-export function createColloidalRoutes({ authenticateUser, requireEditorOrAbove, requireGuestReadOnly, authorizeRoles, storageRoot = photoRoot, recognizer = colloidalRecognizer }) {
+export function createColloidalRoutes({ authenticateUser, requireEditorOrAbove, requireGuestReadOnly, authorizeRoles, storageRoot = photoRoot,
+    recognizer = colloidalRecognizer, candidateTrial = createColloidalCandidateTrial() }) {
     const router = express.Router();
     router.use(authenticateUser);
     const collectionRoutes = createColloidalTrainingRoutes({ requireEditorOrAbove });
@@ -56,8 +58,18 @@ export function createColloidalRoutes({ authenticateUser, requireEditorOrAbove, 
         await sendOriginal(res, attempt);
     }));
     router.get('/state', safe(async (req, res) => {
-        res.json({ projects: PROJECTS, pipeline: PIPELINE, coreCommit: CORE_COMMIT, maxPhotoBytes: 15 * 1024 * 1024, runtime: 'server', samplingPlans: SAMPLING_PLANS, retentionDays: readRetentionDays() });
+        res.json({ projects: PROJECTS, pipeline: PIPELINE, coreCommit: CORE_COMMIT, maxPhotoBytes: 15 * 1024 * 1024, runtime: 'server',
+            samplingPlans: SAMPLING_PLANS, retentionDays: readRetentionDays(), ...(candidateTrial ? { candidateTrial: true } : {}) });
     }));
+    if (candidateTrial) {
+        router.post('/candidate-trial/:projectId', requireEditorOrAbove,
+            express.raw({ type: 'application/octet-stream', limit: '15mb' }), safe(async (req, res) => {
+                const project = projectById(req.params.projectId);
+                if (!project) throw fail(400, 'INVALID_PROJECT', '请选择支持照片识别的检测项目');
+                const result = await candidateTrial.inspect(req.body, project);
+                res.set('Cache-Control', 'private, no-store').json({ result });
+            }));
+    }
     router.post('/entries', requireEditorOrAbove, safe(async (req, res) => {
         const { id, projectId, context } = req.body || {};
         const project = projectById(projectId);

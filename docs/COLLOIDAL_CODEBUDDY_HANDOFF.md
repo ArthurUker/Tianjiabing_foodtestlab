@@ -1,5 +1,7 @@
 # 胶体金照片录入：服务器 CodeBuddy 部署交接
 
+> **当前识别口径**：正式业务使用 Node 队列 + 常驻 Python Worker 加载固定 v5 核心，自 2026-10-20 已切换。下文浏览器 WASM 方案仅作历史记录。运行时按 [接入说明](COLLOIDAL_READER_INTEGRATION.md) 配置；D1 独立试跑和历史实验开关均不等同于生产切换。
+
 > **2026-10-22 图形过程日志**：优先阅读[识别过程标注图与接续](COLLOIDAL_RECOGNITION_IMAGES.md)。本轮前端按已有原图坐标绘制卡位/观察窗/C/T区域，新增受保护的草稿原图GET接口；构建并重启Node。无新增迁移或Python变更，原有日志能力为前提。本轮不是定位算法修复。
 
 > **2026-10-22 过程日志与预览调整**：下一轮先读 [过程日志、相机旋转／镜像及局域网测试](COLLOIDAL_PROCESS_LOG.md)。新增process_log迁移，并必须同步Python适配器及process_log.py，固定核心包不变。局域网证书仅供本机独立试用，不部署到生产。
@@ -13,7 +15,7 @@
 >   `backend/recognizer/worker.py`（原生 NumPy/SciPy/Pillow/OpenCV，不监听端口）。
 > - 阅读本文第 4、6、7 节时请以 `docs/COLLOIDAL_READER_INTEGRATION.md` 的“运行环境”一节为准；
 >   本文中关于 `prepare:colloidal`、`vendor/colloidal/runtime`、`reader.worker.js` 的描述属于历史方案。
-> - 新增运维：`sudo bash scripts/install-colloidal-recognizer.sh` 安装识别运行时；
+> - 新增服务端运行时部署；当前安装命令和新目录要求见上方接入说明；
 >   环境变量 `COLLOIDAL_RECOGNIZER_HOME` / `_CONCURRENCY` / `_MAX_QUEUE`；队列状态 `GET /api/colloidal/recognition`。
 > - 交互变更：单检复用“检测结果”下拉（合格/不合格/上传照片识别/拍照识别）；三联隐藏该字段，改为 3 个通道下拉 + 两个识别按钮；不再采集加样时距（按判读时限内处理）。
 
@@ -203,13 +205,13 @@ handle /api/* {
 
 给用户回报：部署前后完整SHA、实际服务/站点（不含密钥）、备份证据、public与逐校迁移结果、构建/运行时校验结果、原图持久目录与容量、Caddy及health/readyz、各业务验收结果、真实设备已测/未测、失败原因和回退状态。照片留存天数明确写“未设置，自动删除未启用”。
 
-## 9. 可直接复制给CodeBuddy的接续提示词
+## 9. 历史部署提示词（2026-10-19，勿用于当前部署）
 
 ```text
 请接续部署胶体金照片录入功能。仓库ArthurUker/Tianjiabing_foodtestlab，分支Product_tencent_CVM；功能提交84d7201b8d60b80e6835a27c435b5116b3043d7a，另有后续交接文档提交，需一并拉取。
 先阅读当前工作区适用的AGENTS.md/PRODUCTION-ENV-RULES.md（若存在）、docs/PROJECT_CONVENTIONS.md、docs/COLLOIDAL_CODEBUDDY_HANDOFF.md、docs/COLLOIDAL_READER_INTEGRATION.md及现有部署/迁移runbook，然后核对实际服务器版本、服务、学校schema、环境文件、数据盘和Caddy配置。
 用户已指定由服务器CodeBuddy拉取和部署，请按既有发布流程完成现场核对、备份、固定依赖与运行时构建、public和全部非删除学校迁移、原图持久目录配置、代理规则更新、服务发布和验收，保留每步证据；不要停在给出计划。
-只用固定v5浏览器识别核心，不接七个历史方案，不新增Python服务；保留手工入口，自动失败转手工须留痕，三联一次三条记录，只存原始上传图片。照片留存期限未定，本次不设天数、不建自动删除任务。
+原提示词以固定 v5 浏览器识别为前提；该模式已退役，当前运行方式以 COLLOIDAL_READER_INTEGRATION.md 为准。
 不要reset/clean覆盖服务器本地改动，不输出密钥，不删除审计或业务证据，不盲目db push/resolve，不关闭readiness。迁移或环境门禁失败保留现场、说明具体阻断，不能伪报上线。旧后端可能不兼容新增迁移，回退按交接文档处理。
 部署成功与真实手机/实体卡验收分开报告。最后回报实际完整HEAD、备份和迁移、运行时/静态资源、health/readyz、业务及权限验收、原图存储、留存未启用状态和手机测试待办。
 ```
