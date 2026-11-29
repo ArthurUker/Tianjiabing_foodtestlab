@@ -3,7 +3,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 
-def pair_direction(windows, candidates):
+def pair_direction(windows, candidates, *, triplex_window_span_limit=.35, single_card=None):
     if len(windows) not in (1, 3):
         return dict(status='unverified', reason='window_count_not_single_or_triplex')
     if any(w['score'] < .65 for w in windows):
@@ -37,7 +37,7 @@ def pair_direction(windows, candidates):
         if len(ii)!=len(windows) or not valid[ii,jj].all():continue
         chosen=sc[jj]
         if len(windows)==3:
-            if np.ptp(wc@down)>.35*length or np.ptp(chosen@down)>.6*length:continue
+            if np.ptp(wc@down)>triplex_window_span_limit*length or np.ptp(chosen@down)>.6*length:continue
             if np.diff(np.sort(wc@right)).min()<1.5*width:continue
         # Recompute direction from the one-to-one selected physical ports.
         vector=chosen.mean(0)-wc.mean(0);down=vector/np.linalg.norm(vector)
@@ -47,6 +47,26 @@ def pair_direction(windows, candidates):
             window_order=np.argsort(wc@right).tolist(),well_indices=[well_indices[index] for index in jj],
             pairing_cost=float(cost[ii,jj].mean()),reason='independent_one_to_one_axial_well_pairs',
             evidence_role='experimental_geometry_not_assay_truth'))
+    if len(solutions) == 2 and len(windows) == 1 and single_card is not None:
+        # A small printed mark can pass the axial check on the opposite side.
+        # Only resolve a strong size disparity corroborated by the card layout.
+        candidate_sizes = []
+        for solution in solutions:
+            polygon = np.asarray(candidates[solution['well_indices'][0]]['polygon'])
+            edges = np.linalg.norm(np.roll(polygon, -1, axis=0) - polygon, axis=1)
+            candidate_sizes.append((float(np.max(edges)), polygon.mean(0)))
+        best = int(np.argmax([size for size, _ in candidate_sizes]))
+        size, center = candidate_sizes[best]
+        down = np.asarray(solutions[best]['down'])
+        card = np.asarray(single_card, dtype=float) @ down
+        lo, hi = float(np.min(card)), float(np.max(card))
+        span = hi - lo
+        win_position = float(wc[0] @ down) - lo
+        well_position = float(center @ down) - lo
+        if (size >= .25 * length and size >= 3 * candidate_sizes[1-best][0]
+                and .2 * span <= win_position <= .55 * span
+                and .65 * span <= well_position <= .95 * span):
+            return dict(solutions[best], reason='dominant_single_port_on_lower_card')
     if len(solutions)!=1:
         return dict(status='unverified',reason='ambiguous_polarity' if solutions else 'no_axial_well_assignment')
     return solutions[0]

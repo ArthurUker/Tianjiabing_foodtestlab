@@ -73,7 +73,7 @@ def geometry(image,primary,roi,refiner):
         logits=refiner.run(None,{'image':x[None]})[0][0,0]
         p=polygon_from_probability(1/(1+np.exp(-np.clip(logits,-30,30))),inverse)
         if p is not None:refined.append(dict(polygon=p,score=w['score']))
-    d=pair_direction(refined,wells)
+    d=pair_direction(refined,wells,single_card=card)
     windows=[ordered_window(refined[i]['polygon'],d['down']) for i in d['window_order']] if d['status']=='verified_from_well_geometry' else [w['polygon'] for w in refined]
     result.update(status='geometry_ready' if d['status']=='verified_from_well_geometry' else 'direction_or_structure_unverified',
         windows=windows,wells=[w['polygon'] for w in wells],direction=d,roi_xyxy=box)

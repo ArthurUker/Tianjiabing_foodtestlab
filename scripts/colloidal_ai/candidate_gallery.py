@@ -2,10 +2,12 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import threading
 from urllib.parse import parse_qs, urlparse
 
 
@@ -48,7 +50,7 @@ const meanings={positive:'阳性',negative:'阴性',invalid:'无效'};
 const reasons={weak_continuous_band:'弱线证据不足',clipped_background:'背景过曝或高光剪切'};
 const visible=value=>value===true?'可见':value===false?'不可见':'未知';
 let snapshot=null,loading=false,visibleLimit=24;
-byId('capture').href=new URL(location.protocol+'//'+location.hostname+':8080/');
+byId('capture').href=new URL(location.protocol+'//'+location.hostname+':__CAPTURE_PORT__/');
 function render(){
   const info=snapshot.summary;
   const labels=[['上传记录',info.uploads],['不同原图',info.unique_photos],['登记卡号',info.card_ids],['有通道未确认',info.needs_review],['同卡判读有变化',info.varying_groups],['已标记遮挡对照',info.paired_groups]];
@@ -158,7 +160,10 @@ def gallery(data, projects):
     return dict(revision=f"{len(uploads)}:{records[0]['id'] if records else ''}", summary=summary, records=records)
 
 
-def serve(data, projects, host, port):
+def serve(data, projects, host, port, capture_port=8080):
+    data = data.resolve()
+    html = PAGE.replace('__CAPTURE_PORT__', str(int(capture_port)))
+
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, body, content_type):
             self.send_response(status)
@@ -172,7 +177,7 @@ def serve(data, projects, host, port):
         def do_GET(self):
             target = urlparse(self.path)
             if target.path == '/':
-                return self.reply(200, PAGE.encode(), 'text/html; charset=utf-8')
+                return self.reply(200, html.encode(), 'text/html; charset=utf-8')
             if target.path == '/api/gallery':
                 body = json.dumps(gallery(data, projects), ensure_ascii=False, allow_nan=False).encode()
                 return self.reply(200, body, 'application/json; charset=utf-8')
@@ -196,10 +201,17 @@ def main():
     parser.add_argument('--projects', type=Path, required=True)
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8081)
+    parser.add_argument('--alternate-host')
+    parser.add_argument('--capture-port', type=int, default=8080)
     args = parser.parse_args()
     data = args.data.resolve()
     projects = {row['id']: row['name'] for row in json.loads(args.projects.read_text())['projects']}
-    with serve(data, projects, args.host, args.port) as server:
+    with ExitStack() as stack:
+        server = stack.enter_context(serve(data, projects, args.host, args.port, capture_port=args.capture_port))
+        if args.alternate_host:
+            alternate = stack.enter_context(serve(data, projects, args.alternate_host, args.port, capture_port=args.capture_port))
+            threading.Thread(target=alternate.serve_forever, daemon=True).start()
+            stack.callback(alternate.shutdown)
         print(f'Capture gallery: http://{args.host}:{args.port}/', flush=True)
         server.serve_forever()
 

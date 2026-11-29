@@ -49,13 +49,45 @@ def legacy_sampling_meta(quad,source_shape):
 def measure_direct(image,quad,project):
     window,meta=direct_window(image,quad)
     try:
-        m=local_measure(window,project)
-        keep=['c','t','c_present','t_present','decision_quality','decision_reason','band_support','noise','background_level','positions','threshold','acquisition_quality']
-        result={k:m.get(k) for k in keep};result['status']='ok'
-        result['positions_native_crop']=result['positions']
-        result['positions_quad']=[position_in_full_quad(p,meta) for p in result['positions']]
+        result=measurement_result(local_measure(window,project),meta)
     except Exception as exc:result=dict(status='failed',error=f'{type(exc).__name__}: {exc}',c_present=None,t_present=None)
     return result,window,meta
+
+
+def measurement_result(measurement, meta):
+    keep=['c','t','c_present','t_present','decision_quality','decision_reason','band_support',
+          'noise','background_level','positions','threshold','acquisition_quality']
+    result={key:measurement.get(key) for key in keep}
+    result['status']='ok'
+    result['positions_native_crop']=result['positions']
+    result['positions_quad']=[position_in_full_quad(p,meta) for p in result['positions']]
+    return result
+
+
+def refit_conflicting_control(window, meta, project, peak):
+    """Recover only C if two constrained fits agree with the original pixel peak."""
+    height, trim = meta['sampled_height'], meta['trim_y']
+    position = (peak * (height-1) - trim) / (height-2*trim-1)
+    fits = []
+    for radius in (.025, .06):
+        low, high = max(.06, position-radius), min(.46, position+radius)
+        if high-low < .03:
+            return None
+        try:
+            fit = local_measure(window, project, control_search_region=(low, high))
+        except (ValueError, RuntimeError):
+            return None
+        if (fit['c_present'] is not True or fit['acquisition_quality']['status'] != 'passed'
+                or fit['band_support']['transverse_coverage'][0] < .8
+                or fit['band_support']['color_coverage'][0] < .8
+                or abs(fit['positions'][0]-position) > .025):
+            return None
+        fits.append(fit)
+    if abs(fits[0]['c']-fits[1]['c']) > .1*max(fits[0]['c'], fits[1]['c']):
+        return None
+    recovered = measurement_result(fits[0], meta)
+    return dict(recovered, t=None, t_present=None, decision_quality='unobservable',
+                decision_reason='recovered_control_t_unverified')
 
 
 def optical_features(window,native,meta,position_prior=None):
