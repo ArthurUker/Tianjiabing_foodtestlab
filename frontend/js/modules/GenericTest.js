@@ -898,7 +898,6 @@ export class GenericTestModule {
             dataSection.parentNode.insertBefore(pointsContainer, dataSection);
             pointsContainer.appendChild(dataSection);
 
-            this.addRemarkField(dataSection);
 
             if (this.moduleName === 'oil') {
                 this.addOilAcidFields(dataSection);
@@ -931,6 +930,10 @@ export class GenericTestModule {
                     }
                 }
             }
+            // 备注固定在表单最底部（保存按钮上方），不再混在检测点位/结果之间
+            this.addRemarkField(form);
+            const remarkField = form.querySelector('.remark-field');
+            if (remarkField && submitBtnContainer) form.insertBefore(remarkField, submitBtnContainer);
         }
 
         const tbody = document.getElementById(this.tableId);
