@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 // 服务端识别调度：单常驻 Python 进程 + FIFO 队列（并发 1）。
 // 不监听端口；子进程由后端拉起，退出后自动重启。
-const HOME = () => process.env.COLLOIDAL_RECOGNIZER_HOME || '/mnt/datadisk0/foodsentinel/recognizer';
+const HOME = () => process.env.COLLOIDAL_RECOGNIZER_HOME || '/mnt/datadisk0/foodsentinel/recognizer-d1-20261129-v2';
 const PYTHON = () => process.env.COLLOIDAL_RECOGNIZER_PYTHON || 'python3';
 const defaultLaunch = () => ({
     python: PYTHON(), args: [path.join(HOME(), 'worker.py')],

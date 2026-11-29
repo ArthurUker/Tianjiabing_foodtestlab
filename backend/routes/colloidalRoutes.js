@@ -229,7 +229,7 @@ export function createColloidalRoutes({ authenticateUser, requireEditorOrAbove, 
         res.json({ result, processLog: (await req.db.colloidalAttempt.findUnique({ where: { id: attempt.id } })).process_log, queue: recognizer().status() });
     }));
     router.get('/recognition', authorizeRoles('manager', 'admin'), safe(async (req, res) => {
-        res.json({ ...recognizer().status(), runtime: process.env.COLLOIDAL_RECOGNIZER_HOME || '/mnt/datadisk0/foodsentinel/recognizer' });
+        res.json({ ...recognizer().status(), runtime: process.env.COLLOIDAL_RECOGNIZER_HOME || '/mnt/datadisk0/foodsentinel/recognizer-d1-20261129-v2' });
     }));
     router.get('/entries/:id', requireEditorOrAbove, safe(async (req, res) => {
         const entry = await owner(req, req.params.id);
