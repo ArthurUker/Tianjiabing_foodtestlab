@@ -6,13 +6,18 @@ import { randomUUID } from 'node:crypto';
 // 不监听端口；子进程由后端拉起，退出后自动重启。
 const HOME = () => process.env.COLLOIDAL_RECOGNIZER_HOME || '/mnt/datadisk0/foodsentinel/recognizer';
 const PYTHON = () => process.env.COLLOIDAL_RECOGNIZER_PYTHON || 'python3';
+const defaultLaunch = () => ({
+    python: PYTHON(), args: [path.join(HOME(), 'worker.py')],
+    env: { ...process.env, COLLOIDAL_RECOGNIZER_HOME: HOME(), PYTHONPATH: [path.join(HOME(), 'site-packages'), path.join(HOME(), 'core')].join(path.delimiter), PYTHONUNBUFFERED: '1' },
+});
 
 export class ColloidalRecognizer {
-    constructor({ concurrency = 1, maxQueue = 50, timeoutMs = 90000, log = console } = {}) {
+    constructor({ concurrency = 1, maxQueue = 50, timeoutMs = 90000, log = console, launch = defaultLaunch } = {}) {
         this.concurrency = Math.max(1, Math.min(concurrency, 2));
         this.maxQueue = maxQueue;
         this.timeoutMs = timeoutMs;
         this.log = log;
+        this.launch = launch;
         this.queue = [];
         this.active = 0;
         this.child = null;
@@ -97,23 +102,21 @@ export class ColloidalRecognizer {
     _ensureChild() {
         if (this.child && !this.child.killed) return this.child;
         try {
-            const child = spawn(PYTHON(), [path.join(HOME(), 'worker.py')], {
-                env: { ...process.env, COLLOIDAL_RECOGNIZER_HOME: HOME(), PYTHONPATH: [path.join(HOME(), 'site-packages'), path.join(HOME(), 'core')].join(path.delimiter), PYTHONUNBUFFERED: '1' },
+            const { python, args, env } = this.launch();
+            const child = spawn(python, args, {
+                env,
                 stdio: ['pipe', 'pipe', 'pipe'],
             });
             child.stdout.setEncoding('utf8');
-            child.stdout.on('data', chunk => this._onData(chunk));
+            child.stdout.on('data', chunk => {
+                if (this.child === child) this._onData(chunk);
+            });
             child.stderr.setEncoding('utf8');
             child.stderr.on('data', chunk => this.log.warn?.(`[colloidal-recognizer] ${String(chunk).trim().slice(0, 300)}`));
-            child.on('exit', (code, signal) => {
-                if (this.child === child) this.child = null;
-                this.buffer = '';
-                for (const [id, entry] of this.pending) {
-                    clearTimeout(entry.timer);
-                    entry.reject(Object.assign(new Error(`识别进程退出（code=${code}, signal=${signal}）`), { code: 'RECOGNIZER_DOWN' }));
-                    this.pending.delete(id);
-                }
-            });
+            const disconnected = reason => this._disconnectChild(child, reason);
+            child.on('error', error => disconnected(error.message));
+            child.stdin.on('error', error => disconnected(error.message));
+            child.on('exit', (code, signal) => disconnected(`识别进程退出（code=${code}, signal=${signal}）`));
             this.child = child;
             return child;
         } catch (error) {
@@ -140,11 +143,23 @@ export class ColloidalRecognizer {
         }
     }
 
-    _killChild() {
-        if (!this.child) return;
-        this.stats.restarts += 1;
-        try { this.child.kill('SIGKILL'); } catch { /* already gone */ }
+    _disconnectChild(child, reason) {
+        if (this.child !== child) return;
         this.child = null;
+        this.buffer = '';
+        for (const entry of this.pending.values()) {
+            clearTimeout(entry.timer);
+            entry.reject(Object.assign(new Error(reason), { code: 'RECOGNIZER_DOWN' }));
+        }
+        this.pending.clear();
+    }
+
+    _killChild() {
+        const child = this.child;
+        if (!child) return;
+        this.stats.restarts += 1;
+        this._disconnectChild(child, '识别进程已停止');
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
     }
 
     shutdown() {

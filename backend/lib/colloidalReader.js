@@ -53,6 +53,8 @@ const failureStates = new Set(['board_not_detected', 'localization_failed', 'str
 // semantics and refuses incomplete/mismatched channels; no pixel arrays persist.
 export function compactResult(input, project, elapsed, { assumeWithinTime = false } = {}) {
     if (!input || typeof input !== 'object') throw fail(400, 'INVALID_RESULT', '识别结果格式错误');
+    if (input.production_approved === false)
+        throw fail(422, 'EXPERIMENTAL_RESULT', '试验模型回执不能用于正式检测判读');
     const status = input.status;
     if (!['ok', 'partial', ...failureStates].includes(status)) throw fail(400, 'INVALID_RESULT', '未知识别状态');
     if (['ok', 'partial'].includes(status) && input.version !== PIPELINE) throw fail(400, 'CORE_VERSION', '识别核心版本不一致');
