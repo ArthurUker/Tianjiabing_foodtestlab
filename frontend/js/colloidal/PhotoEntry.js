@@ -96,8 +96,8 @@ export class PhotoEntry {
         }
         this.resultField = this.resultSelect.closest('div') || this.resultSelect.parentElement;
         this.buildControls();
-        // 自动采样（第5/6/7分钟三次相机抓帧）暂时停用：现场改为单张拍照／上传识别。
-        // TimedSampling 模块与后端 sampling 接口保留（历史记录仍可查看），恢复时重新调用 buildTimedSampling()。
+        // 自动采样（第5/6/7分钟三次相机抓帧）已废弃（2026-11-29，产品确认不再需要）：现场只用单张拍照／上传识别。
+        // TimedSampling 模块与后端 sampling 接口仅保留给历史记录查看，不再挂载（不要调用 buildTimedSampling()）。
         this.timed = null;
         this.timedResults = new Map();
         this.buildProcessLog();
