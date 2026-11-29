@@ -158,11 +158,12 @@ export class PhotoEntry {
         const ordinal = [...this.form.querySelectorAll('[data-test-point]')].indexOf(this.point);
         this.recoveryKey = `colloidal-entry::${this.scope}::${this.module.moduleName}::${ordinal}`;
         // 拍照/上传与手工结果二选一：入口独立于下拉，避免把“识别动作”混进结果选项。
-        this.photoEntryActions = el('span', '', { class: 'colloidal-photo-entry-actions' });
-        this.captureButton = el('button', '拍照自动识别', { type: 'button', class: 'colloidal-action' });
+        this.photoEntryActions = el('span', '', { class: 'colloidal-photo-entry-actions', style: 'display:flex;align-items:flex-end;gap:8px' });        this.captureButton = el('button', '拍照自动识别', { type: 'button', class: 'colloidal-action' });
         this.captureButton.addEventListener('click', () => { this.previousValue = this.resultSelect.value; this.pick('camera'); });
         this.photoEntryActions.append(this.captureButton);
-        inline.append(this.photoEntryActions);
+        const projectField = this.projectSelect?.closest('div');
+        if (projectField?.parentNode) projectField.parentNode.insertBefore(this.photoEntryActions, projectField.nextElementSibling);
+        else inline.append(this.photoEntryActions);
         this.restoreButton = el('button', '恢复上次未完成的照片录入', { type: 'button', class: 'colloidal-link' });
         this.restoreButton.addEventListener('click', () => this.restore());
         this.restoreButton.hidden = !sessionStorage.getItem(this.recoveryKey);
@@ -504,7 +505,7 @@ export class PhotoEntry {
         // 三联该字段整块隐藏，不能再参与原生必填校验（隐藏的 required 会阻止提交）。
         // 人工判读（project 为 null）仍必须明确选择合格/不合格。
         this.resultSelect.required = !triplex;
-        if (this.photoEntryActions) this.photoEntryActions.hidden = !project || triplex;
+        if (this.photoEntryActions) this.photoEntryActions.hidden = !project;
         // 三联没有单一“合格/不合格”：整块隐藏检测结果字段，状态/预览移到通道区。
         this.resultField.hidden = !!triplex;
         if (triplex) this.channelRow.appendChild(this.inline);
@@ -527,9 +528,6 @@ export class PhotoEntry {
             const label = el('label', channel.name); label.append(select);
             controls.append(label);
         }
-        const camera = el('button', '拍照识别', { type: 'button', class: 'colloidal-action' });
-        camera.addEventListener('click', () => this.pick('camera'));
-        controls.append(camera);
         this.channelStatus = el('small', '', { class: 'colloidal-channel-status', role: 'status', 'aria-live': 'polite' });
         this.channelRow.replaceChildren(controls, this.channelStatus);
     }
