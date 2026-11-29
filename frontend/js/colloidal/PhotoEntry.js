@@ -115,9 +115,9 @@ export class PhotoEntry {
     get project() { return projectByLabel(this.module.moduleName, this.projectSelect.value); }
 
     // 检测结果下拉按项目形态切换：
-    // · 单检：请选择 / 合格 / 不合格 / 上传照片识别 / 拍照识别
+    // · 单检：请选择 / 合格 / 不合格（照片识别由下方独立入口触发）
     // · 人工判读：请选择 / 合格 / 不合格（项目没有照片识别配置时）
-    // · 三联：没有单一合格性，字段整块隐藏，改用通道区里明确的“上传照片 / 拍照”按钮
+    // · 三联：没有单一合格性，字段整块隐藏，改用通道区里明确的“拍照”按钮
     syncResultOptions(project) {
         const options = resultOptionsFor(project);
         if (this.optionsMode === options.mode) return;
@@ -144,7 +144,7 @@ export class PhotoEntry {
         });
         this.fileInput.addEventListener('change', () => this.choose(this.fileInput.files[0], 'upload'));
         this.cameraInput.addEventListener('change', () => this.choose(this.cameraInput.files[0], 'camera'));
-        // 取消选择时把下拉恢复到原来的结果，避免停在“上传照片识别”这种没有结果的状态。
+        // 取消选择时把下拉恢复到原来的结果，避免停在无结果状态。
         inline.append(this.thumb, this.status, this.fallbackButton, this.fileInput, this.cameraInput);
         this.resultField?.append(inline);
 
@@ -161,9 +161,7 @@ export class PhotoEntry {
         this.photoEntryActions = el('span', '', { class: 'colloidal-photo-entry-actions' });
         this.captureButton = el('button', '拍照自动识别', { type: 'button', class: 'colloidal-action' });
         this.captureButton.addEventListener('click', () => { this.previousValue = this.resultSelect.value; this.pick('camera'); });
-        this.uploadLink = el('button', '或上传照片', { type: 'button', class: 'colloidal-link' });
-        this.uploadLink.addEventListener('click', () => { this.previousValue = this.resultSelect.value; this.pick('upload'); });
-        this.photoEntryActions.append(this.captureButton, this.uploadLink);
+        this.photoEntryActions.append(this.captureButton);
         inline.append(this.photoEntryActions);
         this.restoreButton = el('button', '恢复上次未完成的照片录入', { type: 'button', class: 'colloidal-link' });
         this.restoreButton.addEventListener('click', () => this.restore());
@@ -531,9 +529,7 @@ export class PhotoEntry {
         }
         const camera = el('button', '拍照识别', { type: 'button', class: 'colloidal-action' });
         camera.addEventListener('click', () => this.pick('camera'));
-        const upload = el('button', '上传照片识别', { type: 'button', class: 'colloidal-action' });
-        upload.addEventListener('click', () => this.pick('upload'));
-        controls.append(camera, upload);
+        controls.append(camera);
         this.channelStatus = el('small', '', { class: 'colloidal-channel-status', role: 'status', 'aria-live': 'polite' });
         this.channelRow.replaceChildren(controls, this.channelStatus);
     }
