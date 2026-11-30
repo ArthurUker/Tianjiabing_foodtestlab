@@ -655,7 +655,7 @@ export class PhotoEntry {
                 ? '当前为无定位板AI训练验证，仅显示试验测量，未自动填入合格性；本次照片与识别过程已保留。'
                 : '未获得可用的自动结果，请直接手工选择合格／不合格；本次照片与识别过程已保留。';
             const framingHint = ['orientation_failed', 'structure_mismatch', 'quality_failed'].includes(r.status)
-                ? '若为白色检测卡，请换深色背景、让卡完整入镜并避免反光；并确认画面清晰（等对焦完成再按快门）。' : '';
+                ? '请将卡面手写编号写在卡片下方空白处（避开检测窗与卡片上方），保持卡片完整入镜并等对焦清晰后重拍。' : '';
             this.say([lines.join('；'), this.lowResNote, r.error, note, framingHint].filter(Boolean).join(' '));
         }
     }
