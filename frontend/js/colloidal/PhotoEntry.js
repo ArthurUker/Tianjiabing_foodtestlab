@@ -158,7 +158,7 @@ export class PhotoEntry {
         const ordinal = [...this.form.querySelectorAll('[data-test-point]')].indexOf(this.point);
         this.recoveryKey = `colloidal-entry::${this.scope}::${this.module.moduleName}::${ordinal}`;
         // 拍照/上传与手工结果二选一：入口独立于下拉，避免把“识别动作”混进结果选项。
-        this.photoEntryActions = el('span', '', { class: 'colloidal-photo-entry-actions', style: 'display:flex;align-items:flex-end;gap:8px' });        this.captureButton = el('button', '拍照自动识别', { type: 'button', class: 'colloidal-action' });
+        this.photoEntryActions = el('span', '', { class: 'colloidal-photo-entry-actions', style: 'display:flex;align-items:flex-end;gap:8px', 'data-colloidal-inline': '' });        this.captureButton = el('button', '拍照自动识别', { type: 'button', class: 'colloidal-action' });
         this.captureButton.addEventListener('click', () => { this.previousValue = this.resultSelect.value; this.pick('camera'); });
         this.photoEntryActions.append(this.captureButton);
         const projectField = this.projectSelect?.closest('div');
@@ -654,7 +654,9 @@ export class PhotoEntry {
             const note = r.crop_variant === 'learned_membrane'
                 ? '当前为无定位板AI训练验证，仅显示试验测量，未自动填入合格性；本次照片与识别过程已保留。'
                 : '未获得可用的自动结果，请直接手工选择合格／不合格；本次照片与识别过程已保留。';
-            this.say([lines.join('；'), this.lowResNote, r.error, note].filter(Boolean).join(' '));
+            const framingHint = ['orientation_failed', 'structure_mismatch', 'quality_failed'].includes(r.status)
+                ? '若为白色检测卡，请换深色背景、让卡完整入镜并避免反光。' : '';
+            this.say([lines.join('；'), this.lowResNote, r.error, note, framingHint].filter(Boolean).join(' '));
         }
     }
 
