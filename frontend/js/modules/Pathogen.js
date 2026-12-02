@@ -1283,7 +1283,9 @@ function buildFluorescenceHtml(record) {
     const parms = raw.parms || {};
     const results = raw.resultList || {};
     const cts = raw.ctList || {};
-    const keys = Object.keys(odl).filter((k) => Array.isArray(odl[k]) && odl[k].length >= 5);
+    // 只展示已配置靶标的通道：未使用通道（parms 为 '-'/空）不出曲线图，避免 24 张图里大半是空通道
+    const isUsedChannel = (k) => Boolean(parms[k]) && parms[k] !== '-';
+    const keys = Object.keys(odl).filter((k) => Array.isArray(odl[k]) && odl[k].length >= 5 && isUsedChannel(k));
     if (!keys.length) return '';
 
     const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
