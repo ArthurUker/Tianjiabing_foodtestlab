@@ -43,6 +43,15 @@ function nextToken() {
     return `${TOKEN_MARK}${_seq}__`
 }
 
+/**
+ * 显式信任：把**已构造且业务值已转义**的 HTML 当静态骨架解析。
+ * 仅用于程序生成的图表/SVG 等无法用模板逐节点表达的内容；
+ * 调用方必须自行转义所有业务字符串，禁止直接拼接用户原始输入。
+ */
+export function trustedHtml(markup) {
+    return new SafeFragment(String(markup == null ? '' : markup), new Map())
+}
+
 function isSafeFragment(value) {
     return value instanceof SafeFragment
 }
@@ -177,4 +186,4 @@ export function el(tag, opts = {}, children = []) {
     return node
 }
 
-export default { html, mount, append, toNodes, setText, setAttr, el, SafeFragment, isSafeFragment }
+export default { html, trustedHtml, mount, append, toNodes, setText, setAttr, el, SafeFragment, isSafeFragment }

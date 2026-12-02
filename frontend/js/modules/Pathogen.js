@@ -6,7 +6,7 @@ import { NetworkHelper } from '../utils/NetworkHelper.js';
 import { GuestAuthService } from '../services/GuestAuthService.js';
 import { escapeHtml } from '../utils/schoolCustomization/shared.js';
 // P3-W5-T01（AUD-003/RC-05）：详情弹窗等新代码统一经共享安全渲染通道（文本=textContent、属性=setAttribute）
-import { html, mount } from '../core/domSafe.js';
+import { html, mount, trustedHtml } from '../core/domSafe.js';
 import { getSchoolCustomization } from '../utils/schoolCustomization/cache.js';
 // TD-CanteenFromConfig: 改用共享实现，避免 Pathogen 与 Dashboard / 后续模块对「学校配置的食堂」
 // 各持一份逻辑导致排序、容错、默认值不同步。
@@ -1380,7 +1380,7 @@ function buildFluorescenceHtml(record) {
     }).join('');
 
     const cycles = Math.max(...keys.map((k) => odl[k].length));
-    return `<details class="mt-4 border border-gray-200 rounded-lg">
+    return trustedHtml(`<details class="mt-4 border border-gray-200 rounded-lg">
         <summary class="px-3 py-2 cursor-pointer text-sm font-bold text-gray-800 select-none">
             📈 荧光扩增曲线（优化后 · ${keys.length} 个通道 × ${cycles} 个循环）
             <span class="text-xs font-normal text-gray-500 ml-2">点击展开</span>
@@ -1395,7 +1395,7 @@ function buildFluorescenceHtml(record) {
             </div>
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">${charts}</div>
         </div>
-    </details>`;
+    </details>`);
 }
 
 function showDetailModal(recordId) {
