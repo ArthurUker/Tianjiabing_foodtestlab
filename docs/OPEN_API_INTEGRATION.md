@@ -27,8 +27,18 @@
 
 - `updated_at` 按数据库 `TIMESTAMP(3)` 输出毫秒；明细与清单新增相同的 `change_token`（UTC 毫秒时间与记录 `version` 组合）。`digest` 现在覆盖逐记录 `change_token` 和投影指纹，旧摘要不能与新摘要直接比较。
 - 丢弃旧的跨轮游标，保留旧本地状态作回滚点；先完整获取清单和明细，按 `record_code` 整条替换（清掉已撤回字段），再读尾部清单。只有首尾摘要一致且所有分页成功时，才一次性提交新数据、摘要和水位。失败时保留旧完成状态。参考客户端用 `syncProtocolVersion: 2` 强制旧状态完成这次重拉。
-- 历史复检可能覆盖当前检测值，旧 `initial_conclusion` 不能视为可信初检。新解析在无初检快照的复检记录中返回 `unknown`，结构化最新复检 `isPassed` 优先；`conclusion_conflict` 表示它与可识别的 `finalStatus` 矛盾。原 `pass_rate` 数值算法未改，`metric_basis` 更正为 `stored_current_result`。
+- 历史复检可能覆盖当前检测值，旧 `initial_conclusion` 不能视为可信初检。新解析在无初检快照的复检记录中返回 `unknown`，结构化最新复检 `isPassed` 优先；`conclusion_conflict` 表示它与可识别的 `finalStatus` 矛盾。原 `pass_rate` 数值算法已在 2026-12-05 调整：主指标改为最终结论口径（见 §0.4），旧指标口径保留在 `metric_pass_*`。
 - `school_name` 是当前学校主数据；学校改名会改变投影指纹。即使记录未更新，也应重拉该校记录以刷新名称。
+
+### 2026-12-05 行为修正（v1 内）
+
+| 项 | 变更 | 对客户端的影响 |
+|---|---|---|
+| `/stats` 主指标 | `pass_count` / `pass_rate` 改为**最终结论口径**（与 `conclusion_distribution` 同源，复检优先） | 看板直接用 `pass_rate` 即可；旧指标口径保留在 `metric_pass_count` / `metric_pass_rate`，仅供对比 |
+| 检测人姓名 | 检测员姓名**不属于秘密**：顶层 `inspector`、`result.inspector`、复检内 `inspector` / `prevInspector` / `user` 统一受 `include_inspector` 控制（开启全部下发，关闭全部不下发） | 关闭开关时上述字段都不出现；`importUser`（导入账号）恒不下发 |
+| 复检字段字典 | `recheckReports` / `recheckRecords` 的 `item_fields` 完整登记（含 `prevInspector` / `deviceNo` / `chipNumber` / `allTestItems` 等） | 按字典建模不再漏字段；`contentFingerprint` 等内部字段标注“不建议依赖” |
+| `limit` | `0` / `00` 回退默认 **100**（此前误夹到 1）；负数按 1；小数向下取整 | 依赖“0=默认”的翻页逻辑恢复正确 |
+| 数据画像 | 文档中的“实测”数字标注数据集（历史 5,879 条 vs 当前 62 条） | `result.*` 的 `required` 恒为 false，不能据此建模为必填 |
 
 ### 2026-11-20 行为修正（v1 内，向后兼容的新增为主）
 
@@ -108,7 +118,7 @@ curl -s -H "X-API-Key: $KEY" "$BASE/samples?school_code=<学校>"    # ← 合�
 | `observed_present` | 数据观察（可选）：例如「该类型现有记录均出现」。⚠️ **不是输出保证**，不得据此建必填模型 |
 | `nullable` | 是否允许 `null` |
 | `enum` | 枚举取值（如有） |
-| `conditional` / `conditional_on` | 条件字段：例如顶层 `inspector` 仅当授权开启 `include_inspector` 时才存在 |
+| `conditional` / `conditional_on` | 条件字段：例如顶层 `inspector`、`result.inspector`、复检内 `inspector`/`prevInspector`/`user` 仅当授权开启 `include_inspector` 时才存在 |
 | `emitted` | `false` = **该字段不会出现在响应中**（如 `result.inspector`），列出仅为说明原始存储结构，请勿据此编写取值逻辑 |
 | `source` | `platform`（平台内置）或 `school_custom`（学校自定义字段，类型不保证，标注为 `unknown`） |
 | `item_fields` | 数组元素包含的键（如 `atpPoints[]` 的 `loc/rlu/res`） |
@@ -273,7 +283,7 @@ tail 请求失败 / digest 不一致）都不得留下 records / cursor / waterm
 
 ### 5.6 `GET /test-records`
 
-参数：`school_code`（必填）、`cursor`、`limit`（默认 100，上限 200；只接受整数，小数向下取整、负数按 1）、`test_type`、`start`/`end`（业务日期窗口，授权范围 ∩ 请求范围，闭区间）、`since`/`until`（更新时间窗；`until` 非法 → `400 INVALID_UNTIL`）。响应只含 `status=completed` 的记录。
+参数：`school_code`（必填）、`cursor`、`limit`（默认 100，上限 200；只接受整数，小数向下取整、负数按 1；`0` / `00` / 非数字回退默认 100）、`test_type`、`start`/`end`（业务日期窗口，授权范围 ∩ 请求范围，闭区间）、`since`/`until`（更新时间窗；`until` 非法 → `400 INVALID_UNTIL`）。响应只含 `status=completed` 的记录。
 
 ```json
 { "code": 0, "data": {

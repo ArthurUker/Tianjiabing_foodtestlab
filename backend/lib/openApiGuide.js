@@ -107,6 +107,7 @@ export const GUIDE_DICT_NOTES = [
 /* ─────────────── ⑤ 业务口径与判定规则 ─────────────── */
 
 export const GUIDE_BUSINESS_RULES = [
+  '**数据集说明**：文档中的「实测出现/实测取值」均标注数据集；2026-11-24 起 `test` 学校为清理压测数据后的 **62 条真实数据**（历史 5,879 条仅用于字段语义参考），不能据此把 `result.*` 当必填（`required` 恒为 false）。',
   '**结论字段**（每类型都返回）：`initial_conclusion`（初检）/ `final_conclusion`（最终）/ `conclusion`（对外统一，等于最终）/ '
     + '`final_conclusion_basis`（`initial` = 无复检沿用初检；`recheck` = 由复检覆盖）/ `conclusion_conflict`（复检结论冲突时为 true）。',
   '',
@@ -122,12 +123,13 @@ export const GUIDE_BUSINESS_RULES = [
   '**统计口径（`GET /stats`）**：',
   '',
   '- 集合恒等式：`universe_total = scope_total + request_out_of_range_total + excluded_total`（授权可见全集 = 入分母 + 请求范围外 + 无法定位业务日期）。',
-  '- `pass_rate = pass_count / scope_total`；**分母为 0 时返回 `null`**（不返回 0，避免被读成"全部不合格"）。',
-  '- **`unknown` 计入分母**（v1 口径）：`pass_rate` 低于 1 **不等于**其余记录都不合格，请用 `conclusion_distribution` 解释差值。',
+  '- `pass_count / pass_rate`：**最终结论口径**（2026-12-05 起）——与明细 `conclusion`、`conclusion_distribution` 同一判定源（复检结果优先）；'
+    + '`pass_rate = pass_count / scope_total`，**分母为 0 时返回 `null`**（不返回 0，避免被读成"全部不合格"）。',
+  '- `metric_pass_count / metric_pass_rate`：**旧指标口径**（按当前保存的 `result`/`colorLevel`/`riskLevel`），仅供与历史数字对比，**看板请勿使用**。',
+  '- **`unknown` 计入分母**：`pass_rate` 低于 1 **不等于**其余记录都不合格，请用 `conclusion_distribution` 解释差值。',
   '- `conclusion_distribution = {pass, fail, warning, unknown}`：与明细 `conclusion` 字段**同一判定源**（含复检覆盖），四项之和 = `scope_total`。',
-  '- `by_type` **覆盖全部授权类型**（含 0 条记录的类型，此时各项为 0 / `pass_rate=null`）；带 `test_type` 时只含该类型。',
-  '- `metric_basis = stored_current_result`：按**当前保存的** `result`/`colorLevel`/`riskLevel` 判定；部分 Web 复检会覆盖这些字段，'
-    + '因此它**不承诺等同初检指标**，也不在所有类型上等同最终结论（需独立初检/最终指标的，请与平台约定新字段方案）。',
+  '- `by_type` **覆盖全部授权类型**（含 0 条记录的类型，此时各项为 0 / `pass_rate=null`）；带 `test_type` 时只含该类型；每个类型同时给出 `metric_pass_*`。',
+  '- `metric_basis = conclusion`；`legacy_metric_basis = stored_current_result`（旧口径说明）。',
   '- 授权业务日期范围**外**的记录不出现在任何字段中（连数量也不可推断）；日期范围 = 授权范围 ∩ 请求范围，闭区间。',
   '',
   '**复检记录的阶段语义（同一条记录里各字段属于不同阶段，并存不矛盾）**：',
@@ -141,6 +143,8 @@ export const GUIDE_BUSINESS_RULES = [
   '',
   '- 因此 `initial_conclusion=unknown` + `final_conclusion=pass` + `is_positive=true` 是**正常组合**（初检快照被覆盖 / 初检检出证据仍在 / 复检通过）。',
   '- 复检结论优先取结构化 `recheckReports[].isPassed`（或 `recheckRecords[].isPassed`）；`finalStatus` 等文本字段仅作兼容兜底，冲突时以结构化字段为准。',
+  '- 检测人姓名（顶层 `inspector`、`result.inspector`、复检内 `inspector`/`prevInspector`/`user`）**不属于秘密**，统一受授权开关 `include_inspector` 控制：'
+    + '开启则全部下发，关闭则全部不下发；`importUser`（导入账号）恒不下发。复检元素字段的完整清单见 `/dict` 的 `item_fields`。',
   '',
   '**单位与数值**：数值类字段一律为**字符串且为原始录入口径**（平台不做换算、不做缩放）。'
     + '`result.tpmValue` 的 `unit`（g/100g）与阈值均属**平台界面标注**（`unit_verified=false`，未经设备协议/计量文件核实）——'
@@ -249,7 +253,8 @@ export const GUIDE_FAQ = [
   },
   {
     q: '`pass_rate` 是 40%，是否表示另外 60% 不合格？',
-    a: '不是。`unknown`（未判定）记录**计入分母**；请用响应里的 `conclusion_distribution`（`{pass, fail, warning, unknown}`，与明细 `conclusion` 同源）解释差值。按已判定记录计算属指标语义变更，需与平台另行约定。',
+    a: '不是。`pass_rate` 为**最终结论口径**（与 `conclusion_distribution` 同源），`unknown` 仍计入分母；'
+      + '如需旧指标口径可看 `metric_pass_rate`（仅供对比，不建议看板使用）。',
   },
 ]
 
@@ -267,7 +272,8 @@ export const GUIDE_SELF_CHECK = [
   { item: '各页 `projection_fingerprint` 与 `manifest` 对比', expect: '同源一致（不一致说明期间授权/字段可见性变了，需重投影）' },
   { item: '`GET /stats?test_type=<某已授权类型>`', expect: '只返回该类型数字，且 `by_type` 只含该类型；`conclusion_distribution` 四项之和等于 `scope_total`' },
   { item: '`GET /test-records?start=<近7天>&end=<今天>&limit=2`', expect: '只返回该业务日期窗口内记录，响应回显生效的 `start`/`end`；`start=abc` / `start>end` 返回 400' },
-  { item: '`GET /stats`', expect: '`universe_total == scope_total + request_out_of_range_total + excluded_total`；分母为 0 时 `pass_rate=null`' },
+  { item: '`GET /stats`', expect: '`universe_total == scope_total + request_out_of_range_total + excluded_total`；分母为 0 时 `pass_rate=null`；`pass_count == conclusion_distribution.pass`' },
+  { item: '`GET /test-records`（复检记录）', expect: '`recheckReports[]` 在开启检测人授权时含 `inspector/prevInspector`，关闭后均不出现；`importUser` 始终不出现；元素字段与 `/dict` 的 `item_fields` 一致' },
   { item: '`GET /stats?start=2099-01-01&end=2099-01-02`', expect: '200 且 `scope_total=0`、`pass_rate=null`（**不得 500**）' },
   { item: '`start=abc` / `start>end`', expect: '`400 INVALID_START` / `400 INVALID_RANGE`' },
   { item: '抽样 3~5 条记录与平台人工核对', expect: '字段、结论、复检阶段语义一致（不合格与复检各至少 1 条）' },

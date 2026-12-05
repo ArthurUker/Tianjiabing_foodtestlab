@@ -84,8 +84,8 @@ const COMMON_FIELDS = [
  */
 const RECHECK_RECORD_FIELD = {
   path: 'result.recheckRecords', label: '复检记录', type: 'array<object>', unit: null, nullable: true, required: false,
-  description: '有复检时才出现；结论看元素 `isPassed`（true=复检合格）与顶层 `final_conclusion`。元素中的 `user`（复检人姓名）**不下发**',
-  item_fields: ['id(序号)', 'time(复检时间字符串)', 'isPassed(是否通过 boolean)', 'points(点位明细 array)'], source: 'platform',
+  description: '有复检时才出现；结论看元素 `isPassed`（true=复检合格）与顶层 `final_conclusion`。元素中的 `user`（复检人姓名）受 `include_inspector` 控制（关闭时不下发）',
+  item_fields: ['id(序号)', 'time(复检时间字符串)', 'isPassed(是否通过 boolean)', 'user(复检人，受 include_inspector 控制)', 'points(点位明细 array：loc 点位 / rlu 读数 / res 结论)'], source: 'platform',
 }
 
 /** 各类型 result.* 字段（依据实测元数据 + 写入路径；required 表示该类型全部记录均出现）。 */
@@ -98,7 +98,7 @@ const TYPE_FIELDS = {
     { path: 'result.atpPoints', label: 'ATP 点位明细', type: 'array<object>', unit: null, nullable: true, required: false, description: '**点位级结论的权威来源**（顶层 `result` 为空时按此判定记录结论：任一点位「不合格」→ 不合格；所有点位「合格」→ 合格；其余 → 未判定）', item_fields: ['loc(点位)', 'rlu(读数：atp=RLU，detergent=mg/L)', 'res(结论文本)', 'testType(检测项目，部分记录存在)'], source: 'platform' },
     { path: 'result.correctiveAction', label: '整改措施', type: 'string', unit: null, nullable: true, required: true, source: 'platform' },
     { path: 'result.recheckResult', label: '复检结果备注', type: 'string', unit: null, nullable: true, required: true, source: 'platform' },
-    { path: 'result.recheckRecords', label: '复检记录', type: 'array<object>', unit: null, nullable: true, required: false, description: '有复检时才出现；元素中 user（复检人姓名）不下发', item_fields: ['id(序号)', 'time(复检时间字符串)', 'isPassed(是否通过 boolean)', 'points(点位明细 array)'], source: 'platform' },
+    { path: 'result.recheckRecords', label: '复检记录', type: 'array<object>', unit: null, nullable: true, required: false, description: '有复检时才出现；元素中 user（复检人姓名）受 `include_inspector` 控制（关闭时不下发）', item_fields: ['id(序号)', 'time(复检时间字符串)', 'isPassed(是否通过 boolean)', 'user(复检人，受 include_inspector 控制)', 'points(点位明细 array：loc 点位 / rlu 读数 / res 结论)'], source: 'platform' },
     { path: 'result.finalStatus', label: '最终状态文本', type: 'string', unit: null, nullable: true, required: false, description: '如「整改后复检合格」；最终枚举优先取最新复检 isPassed', source: 'platform' },
     { path: 'result.remark', label: '备注', type: 'string', unit: null, nullable: true, required: false, source: 'platform' },
   ],
@@ -121,20 +121,20 @@ const TYPE_FIELDS = {
     // ⚠️ 2026-09-17 复核对：**不得**把"前端展示单位"当作"已核实的设备单位"。`unit` 语义保持为**平台标注**（不改），
     //    另加 unit_source/unit_verified 两个机器可读字段表达核实状态，避免下游把它当计量结论使用。
     { path: 'result.tpmValue', label: 'TPM（极性组分）', type: 'string', unit: 'g/100g（平台标注，未经设备协议核实）', unit_source: 'platform_label', unit_verified: false, nullable: true, required: true, description: '字符串类型，平台按**原始录入值**保存（实测范围 0.06~0.20）。⚠️ `g/100g` 标注与阈值（≤0.13 合格 / ≤0.25 警戒 / >0.25 不合格）均为**当前实现/界面口径**，**未经设备协议或计量文件核实**：请勿自行换算，也不要据此字段重新判定历史结论。待补资料：设备型号/固件与协议版本、原始报文、设备显示值与平台保存值对照、阈值出处与批准记录', source: 'platform' },
-    { path: 'result.acidValue', label: '酸价值', type: 'string', unit: 'mg KOH/g（前端展示简写 mg/g）', nullable: true, required: false, description: '⚠️ 字符串类型；实测取值 空字符串 21 / 0.3 13 / 0 5。平台判定：<2.5 合格 / <5 警戒 / ≥5 不合格', source: 'platform' },
+    { path: 'result.acidValue', label: '酸价值', type: 'string', unit: 'mg KOH/g（前端展示简写 mg/g）', nullable: true, required: false, description: '⚠️ 字符串类型；2026-11-17 历史数据集实测取值：空字符串 21 / 0.3 13 / 0 5。平台判定：<2.5 合格 / <5 警戒 / ≥5 不合格', source: 'platform' },
     { path: 'result.oilTemp', label: '油温', type: 'string', unit: '℃', nullable: true, required: true, description: '⚠️ 字符串类型；实测恒为 35', source: 'platform' },
     { path: 'result.result', label: '结果文本（兜底字段）', type: 'string', unit: null, nullable: true, required: true, description: '**实测 39/39 均为空字符串**——油品结论看 `colorLevel`；本字段仅作历史/其它来源的兜底（`/stats` 在 colorLevel 为空时才回退读它）', source: 'platform' },
     { path: 'result.remark', label: '备注', type: 'string', unit: null, nullable: true, required: true, source: 'platform' },
     RECHECK_RECORD_FIELD,
   ],
   pathogen: [
-    { path: 'result.riskLevel', label: '风险等级', type: 'enum', unit: null, nullable: true, required: true, enum: ['无风险', '低风险', '极低风险', '中风险', '高风险'], description: '「无风险」为合格；**其它任何非空值一律视为不合格/有风险**（与 `/stats` 同口径；2026-11-17 全量实测：无风险 5829 / 中风险 9 / 低风险 2 / 高风险 1）。⚠️ **解析请用"非「无风险」即有风险"的黑名单方式，不要穷举枚举**；「有风险」**不等于确诊阳性**——是否检出看 `result.positiveDetails`', source: 'platform' },
+    { path: 'result.riskLevel', label: '风险等级', type: 'enum', unit: null, nullable: true, required: true, enum: ['无风险', '低风险', '极低风险', '中风险', '高风险'], description: '「无风险」为合格；**其它任何非空值一律视为不合格/有风险**（与 `/stats` 同口径；2026-11-17 历史数据集（5,879 条）实测：无风险 5829 / 中风险 9 / 低风险 2 / 高风险 1；2026-11-24 起真实数据集 62 条（无风险 14 / 中风险 9 / 低风险 1））。⚠️ **解析请用"非「无风险」即有风险"的黑名单方式，不要穷举枚举**；「有风险」**不等于确诊阳性**——是否检出看 `result.positiveDetails`', source: 'platform' },
     { path: 'result.riskReason', label: '风险原因', type: 'string', unit: null, nullable: true, required: true, description: '风险说明文本（实测长度 9~72）', source: 'platform' },
     { path: 'result.positiveItems', label: '检出项目文本', type: 'string', unit: null, nullable: true, required: true, description: '有检出时为致病菌名称（可能多个，含分隔符；实测长度 14~46）；**无风险时为 1 字符占位（非空）**。判断是否检出请用 `result.positiveDetails`', source: 'platform' },
     { path: 'result.positiveDetails', label: '检出明细', type: 'array<object>', unit: null, nullable: true, required: true, description: '**是否检出的权威依据**：非空 ⟺ riskLevel ≠ 无风险（实测 18/18）', item_fields: ['pathogen(致病菌名)', 'ct(number)', 'ctRaw(string)'], source: 'platform' },
     { path: 'result.allTestItems', label: '全部检测项', type: 'array<object>', unit: null, nullable: true, required: true, item_fields: ['no(序号，实测存在 number 与 string 两种)', 'channel(通道)', 'pathogen(致病菌名)', 'result(结果文本)', 'ct(string)', 'isInternalControl(是否内控 boolean)'], source: 'platform' },
     { path: 'result.internalControlStatus', label: '内控状态', type: 'string', unit: null, nullable: true, required: true, source: 'platform' },
-    { path: 'result.recheckReports', label: '复检报告', type: 'array<object>', unit: null, nullable: true, required: false, description: '有复检时才出现；结论看 `isPassed`（true=复检合格）。元素中的 `user`（复检人姓名）**不下发**', item_fields: ['id(序号)', 'time(复检时间字符串)', 'isPassed(是否通过 boolean)', 'user(复检人姓名，不下发)'], source: 'platform' },
+    { path: 'result.recheckReports', label: '复检报告', type: 'array<object>', unit: null, nullable: true, required: false, description: '有复检时才出现；结论看 `isPassed`（true=复检合格）。元素字段见 item_fields；检测人姓名类字段（`inspector`/`prevInspector`/`user`）受 `include_inspector` 控制，关闭时不下发；`importUser`（导入账号）恒不下发', item_fields: ['id(序号)', 'time(复检时间)', 'roundNo(轮次)', 'roundLabel(轮次标签)', 'isPassed(是否通过 boolean)', 'riskLevel(该轮风险等级)', 'riskReason(风险原因)', 'positiveItems(阳性项)', 'positiveDetails(阳性明细 array)', 'allTestItems(逐项检测 array)', 'sampleId(样本编号)', 'chipName(芯片名)', 'chipNumber(芯片号)', 'deviceNo(设备号)', 'detectionStartAt(检测开始时间)', 'detectionEndAt(检测结束时间)', 'source(来源)', 'importTime(导入时间)', 'uploadedAt(上传时间)', 'inspector(该轮检测人，受 include_inspector 控制)', 'prevInspector(上一轮检测人，受 include_inspector 控制)', 'inspectorChanged(检测人是否变更)', 'reportFile(复检报告文件名)', 'contentFingerprint(内容指纹，内部字段，不建议依赖)', 'user(复检人，受 include_inspector 控制)', 'importUser(导入账号，恒不下发)'], source: 'platform' },
     { path: 'result.finalStatus', label: '复检状态文本', type: 'string', unit: null, nullable: true, required: false, description: '当前 Web 复检可写「复检通过」或「复检低风险」；与 isPassed 冲突时以 isPassed 为准', source: 'platform' },
     { path: 'result.sampleId', label: '样品编号', type: 'string', unit: null, nullable: true, required: true, description: '2026-09-16 只读实测：66/66 条病原体记录均存在（此前字典漏登记）', source: 'platform' },
     { path: 'result.sampleType', label: '样品类型', type: 'string', unit: null, nullable: true, required: true, description: '2026-09-16 只读实测：66/66 条均存在（此前字典漏登记）', source: 'platform' },
@@ -153,7 +153,7 @@ const TYPE_FIELDS = {
 const REDUNDANT_IN_RESULT = [
   { path: 'result.canteen', label: '食堂（历史同义副本）', type: 'string', unit: null, nullable: true, required: false, description: '与顶层 canteen 同义（**以顶层为准**）；仅历史记录可能出现，新记录不再写入', source: 'platform' },
   { path: 'result.testDate', label: '检测日期（历史同义副本）', type: 'string', unit: null, nullable: true, required: false, description: '与顶层 test_date 同义（**以顶层为准**）；仅历史记录可能出现，新记录不再写入', source: 'platform' },
-  { path: 'result.inspector', label: '检测人（历史同义副本，恒不下发）', type: 'string', unit: null, nullable: true, required: false, emitted: false, description: '属个人信息，为**平台内部存储字段：任何情况下都不会出现在响应中**（无论是否开启「下发检测人姓名」）。需要检测人请使用顶层 inspector（由 include_inspector 控制）', source: 'platform' },
+    { path: 'result.inspector', label: '检测人（历史同义副本，受 include_inspector 控制）', type: 'string', unit: null, nullable: true, required: false, conditional: true, conditional_on: 'include_inspector', description: '与顶层 `inspector` 同值的历史副本；**受 `include_inspector` 控制**（关闭时不下发）。检测员姓名不属于秘密，开启后顶层与复检内的检测人姓名都会下发', source: 'platform' },
 ]
 
 /**

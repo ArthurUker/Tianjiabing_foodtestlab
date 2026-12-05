@@ -96,13 +96,15 @@ if (enabled) {
   }
   const callStats = (query) => callGet('/v1/stats', query)
 
-  async function setGrant({ start = null, end = null } = {}) {
+  async function setGrant({ start = null, end = null, includeInspector } = {}) {
+    const data = {
+      start_date: start ? new Date(`${start}T00:00:00Z`) : null,
+      end_date: end ? new Date(`${end}T00:00:00Z`) : null,
+    }
+    if (typeof includeInspector === 'boolean') data.include_inspector = includeInspector
     await prisma.openApiGrant.updateMany({
       where: { client_id: CLIENT_ID },
-      data: {
-        start_date: start ? new Date(`${start}T00:00:00Z`) : null,
-        end_date: end ? new Date(`${end}T00:00:00Z`) : null,
-      },
+      data,
     })
   }
 
@@ -553,6 +555,71 @@ if (enabled) {
     } finally {
       if (prev === undefined) delete process.env.OPEN_API_CURSOR_SECRET
       else process.env.OPEN_API_CURSOR_SECRET = prev
+    }
+  })
+
+  test('K-03：limit=0 / 00 回退默认 100（不是 1）', async () => {
+    const z = await callGet('/v1/test-records', { school_code: TENANT_CODE, limit: '0' })
+    assert.equal(z.statusCode, 200)
+    assert.ok(z.body.data.count > 1, 'limit=0 应按默认 100，而不是夹到 1')
+    const zz = await callGet('/v1/test-records', { school_code: TENANT_CODE, limit: '00' })
+    assert.equal(zz.body.data.count, z.body.data.count, 'limit=00 与 0 同义')
+  })
+
+  test('K-04：pass_count 为最终结论口径，metric_pass_count 保留旧指标口径', async () => {
+    const r = await callStats({ school_code: TENANT_CODE })
+    const d = r.body.data
+    assert.equal(d.pass_count, d.conclusion_distribution.pass, '主指标必须与 conclusion 分布一致')
+    assert.equal(typeof d.metric_pass_count, 'number', '必须保留旧指标口径')
+    assert.equal(d.metric_basis, 'conclusion')
+    assert.equal(d.legacy_metric_basis, 'stored_current_result')
+    for (const t of d.by_type) {
+      assert.equal(t.pass_count, t.conclusion_distribution.pass, `${t.test_type} 的 by_type 主指标必须与结论一致`)
+    }
+  })
+
+  test('K-04 复检口径：复检不合格但 riskLevel=无风险 → 主指标不计合格，旧指标仍计', async () => {
+    await tenant.testRecord.create({ data: {
+      record_code: 'RC-stats-recheck-fail', test_type: 'pathogen', test_name: 'pathogen',
+      sample_info: { testDate: '2026-01-18', canteen: '回归食堂', inspector: '测试员' },
+      result_data: { riskLevel: '无风险', finalStatus: '复检不合格', recheckReports: [{ id: 1, isPassed: false }] },
+      status: 'completed', version: 1, created_by: 'u-stats-test',
+    } })
+    try {
+      const r = await callStats({ school_code: TENANT_CODE })
+      const d = r.body.data
+      assert.equal(d.pass_count, d.conclusion_distribution.pass, '主指标必须与结论分布一致')
+      assert.ok(d.metric_pass_count > d.pass_count, '旧指标口径应把该条算作合格（复检不合格被算合格）')
+    } finally {
+      await tenant.testRecord.deleteMany({ where: { record_code: 'RC-stats-recheck-fail' } })
+    }
+  })
+
+  test('姓名开关：include_inspector 统一控制顶层与复检内姓名', async () => {
+    await tenant.testRecord.create({ data: {
+      record_code: 'RC-stats-name', test_type: 'pathogen', test_name: 'pathogen',
+      sample_info: { testDate: '2026-01-18', canteen: '回归食堂', inspector: '检测员甲' },
+      result_data: { riskLevel: '无风险', recheckReports: [{ id: 1, isPassed: true, inspector: '复检员乙', prevInspector: '上一轮丙' }] },
+      status: 'completed', version: 1, created_by: 'u-stats-test',
+    } })
+    try {
+      await setGrant({ includeInspector: true })
+      const on = await callGet('/v1/test-records', { school_code: TENANT_CODE, start: '2026-01-18', end: '2026-01-18', limit: '10' })
+      const recOn = (on.body.data.items || []).find((x) => x.record_code === 'RC-stats-name')
+      assert.ok(recOn, '应能取到姓名测试记录')
+      assert.equal(recOn.inspector, '检测员甲', '开启时顶层 inspector 下发')
+      assert.equal(recOn.result.recheckReports[0].inspector, '复检员乙', '开启时复检 inspector 下发')
+      assert.equal(recOn.result.recheckReports[0].prevInspector, '上一轮丙', '开启时 prevInspector 下发')
+
+      await setGrant({ includeInspector: false })
+      const off = await callGet('/v1/test-records', { school_code: TENANT_CODE, start: '2026-01-18', end: '2026-01-18', limit: '10' })
+      const recOff = (off.body.data.items || []).find((x) => x.record_code === 'RC-stats-name')
+      assert.equal(recOff.inspector, undefined, '关闭时顶层 inspector 不下发')
+      assert.equal(recOff.result.recheckReports[0].inspector, undefined, '关闭时复检 inspector 不下发')
+      assert.equal(recOff.result.recheckReports[0].prevInspector, undefined, '关闭时 prevInspector 不下发')
+    } finally {
+      await setGrant({ includeInspector: false })
+      await tenant.testRecord.deleteMany({ where: { record_code: 'RC-stats-name' } })
     }
   })
 }

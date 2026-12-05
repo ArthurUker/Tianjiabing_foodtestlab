@@ -75,11 +75,12 @@ test('样例：result 内每个键都在字段字典/白名单内，且不含 em
   }
 })
 
-test('样例：字典字段表内没有 emitted:false 的字段被样例实际下发', () => {
+test('样例：emitted:false 字段与条件字段（开关关闭）都不得下发', () => {
   const notEmitted = listFieldDescriptors('pathogen').filter((f) => f.emitted === false).map((f) => f.path)
-  assert.ok(notEmitted.includes('result.inspector'), '基线：result.inspector 应标注 emitted:false')
   const it = projected('pathogen', 'positive')
   for (const p of notEmitted) assert.equal(p in it.result, false)
+  // result.inspector 为条件字段：GRANT 的 include_inspector=false，不得下发
+  assert.equal('inspector' in it.result, false, 'include_inspector=false 时 result.inspector 不得下发')
 })
 
 /* ───────────── ③ 复检时间与 updated_at 自洽 ───────────── */
@@ -203,7 +204,8 @@ test('接入包：字段表可见枚举取值、数组子结构与"不下发"标
   assert.ok(md.includes('元素：'), '数组元素子结构必须列出（item_fields）')
   const inspectorRow = md.split('\n').find((l) => l.startsWith('| `result.inspector` |'))
   assert.ok(inspectorRow, 'result.inspector 应出现在字典表中（说明其不下发）')
-  assert.ok(inspectorRow.includes('**否**'), 'result.inspector 的「下发」列必须为否')
+  assert.ok(inspectorRow.includes('条件字段') || inspectorRow.includes('include_inspector'),
+    'result.inspector 应标注为受 include_inspector 控制的条件字段')
   // 2026-09-23 验收 C6 修复：required 语义改为「服务端保证」（仅顶层字段），
   // result.* 恒为否，观察信息单独用 observed_present 表达并在表里渲染为「实测出现：…」。
   assert.ok(md.includes('**必现 = 服务端保证**'), '必须说明 required 是服务端保证（目前仅顶层字段）')

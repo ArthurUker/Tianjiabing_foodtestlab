@@ -58,7 +58,7 @@ test('字段字典：包含公共字段与类型字段，且 inspector 标注为
   assert.equal(fields.find((f) => f.path === 'result.rluValue').type, 'string', 'RLU 实测为字符串类型')
 })
 
-test('字段字典：上下文同义副本标注正确（result.canteen/testDate 历史副本、result.inspector 恒不下发）', () => {
+test('字段字典：上下文同义副本标注正确（result.canteen/testDate 历史副本、result.inspector 受 include_inspector 控制）', () => {
   const fields = listFieldDescriptors('tableware')
   const canteen = fields.find((f) => f.path === 'result.canteen')
   const testDate = fields.find((f) => f.path === 'result.testDate')
@@ -67,10 +67,9 @@ test('字段字典：上下文同义副本标注正确（result.canteen/testDate
   assert.ok(String(canteen.description).includes('以顶层为准'), 'canteen 副本必须写明以顶层为准')
   assert.ok(String(canteen.description).includes('历史'), 'canteen 副本必须标注仅历史数据')
   assert.ok(String(testDate.description).includes('以顶层为准'), 'testDate 副本必须写明以顶层为准')
-  assert.equal(redundantInspector.emitted, false, 'result.inspector 恒不下发，必须标注 emitted=false')
-  assert.equal(redundantInspector.conditional, undefined,
-    'result.inspector 不得标为条件字段：它任何时候都不下发，与顶层 inspector（受 include_inspector 控制）语义不同')
-  assert.ok(String(redundantInspector.description).includes('不会出现'), 'result.inspector 说明必须写明不会出现在响应中')
+  assert.equal(redundantInspector.conditional, true, 'result.inspector 应标为条件字段')
+  assert.equal(redundantInspector.conditional_on, 'include_inspector', 'result.inspector 受 include_inspector 控制')
+  assert.ok(String(redundantInspector.description).includes('include_inspector'), 'result.inspector 说明必须写明受开关控制')
 })
 
 test('字段字典：每种开放类型都能给出字段清单；复检结构按**写入路径**登记（F7 修正旧断言）', () => {
@@ -293,7 +292,7 @@ test('契约版本常量存在且稳定', () => {
 
 /* ───────────── 审阅 F6/F7 回归（2026-09-17）───────────── */
 
-test('F7：复检结构对 GenericTest 三类型（油/果蔬/肉蛋）同样登记并下发，且不下发复检人姓名', () => {
+test('F7：复检结构对 GenericTest 三类型（油/果蔬/肉蛋）同样登记并下发，复检人姓名受 include_inspector 控制', () => {
   // 依据写入路径（frontend/js/modules/GenericTest.js:549-550 会写 record.recheckRecords），
   // 而非"当前数据里观察到什么"。旧字典只给餐具登记 → 白名单剔除 → 复检证据丢失但结论仍来自复检（自相矛盾）。
   for (const t of ['oil', 'pesticide', 'leanMeat']) {
@@ -313,8 +312,18 @@ test('F7：复检结构对 GenericTest 三类型（油/果蔬/肉蛋）同样登
     },
   }, grant, CTX)
   assert.ok(Array.isArray(out.result.recheckRecords), '复检证据必须下发（曾因白名单遗漏被剔除）')
-  assert.equal(out.result.recheckRecords[0].user, undefined, '复检人姓名必须被 PII 剔除')
+  assert.equal(out.result.recheckRecords[0].user, '复检人示例', '开启 include_inspector 时复检人姓名应下发')
   assert.equal(out.result.recheckRecords[0].isPassed, true)
+  const outOff = buildOpenRecord({
+    id: 'x', record_code: 'x', test_type: 'oil', status: 'completed', version: 1,
+    sample_info: { testDate: '2026-01-15', canteen: '示例食堂', inspector: '示例姓名' },
+    result_data: {
+      colorLevel: '不合格',
+      recheckRecords: [{ id: 1, time: '2026-01-15 15:30', user: '复检人示例', prevInspector: '上一轮示例', isPassed: true }],
+    },
+  }, { ...grant, include_inspector: false }, CTX)
+  assert.equal(outOff.result.recheckRecords[0].user, undefined, '关闭时复检人姓名不得下发')
+  assert.equal(outOff.result.recheckRecords[0].prevInspector, undefined, '关闭时上一轮检测人不得下发')
 })
 
 test('F6：学校配置指纹参与 projection_fingerprint，并传导到 manifest digest（仅策略变化也必须可感知）', () => {

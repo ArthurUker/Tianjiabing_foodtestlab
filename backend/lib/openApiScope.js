@@ -39,12 +39,6 @@ const INTERNAL_RESULT_KEYS = new Set([
  * （如 sampleSource / usedCount / userDefinedField 之类不会被误删）。
  */
 const PII_KEY_PATTERNS = [
-  /^inspector$/i,
-  /^sampler$/i,
-  /^checker$/i,
-  /^tester$/i,
-  /^operator$/i,
-  /^user$/i,
   /^user_?name$/i,
   /^full_?name$/i,
   /^staff$/i,
@@ -54,9 +48,29 @@ const PII_KEY_PATTERNS = [
   /^tel$/i,
   /^(?:contact|emergency|guardian)(?:_?(?:person|name|phone|mobile|email|tel|idcard))$/i,
   /^(?:staff|employee)(?:_?(?:id|identity|name|phone|mobile|email))$/i,
-  /^(?:recheckInspector|submitter|reporter|handler|importUser|identity|id_?card|passport|wechat|weixin|email)$/i,
+  /^(?:submitter|reporter|handler|importUser|identity|id_?card|passport|wechat|weixin|email)$/i,
   /(?:姓名|电话|手机|联系人|身份证|证件|微信|邮箱)/,
 ]
+
+/**
+ * 人员姓名类字段（检测员/复检人/上一轮检测人等）：**不属于秘密**，
+ * 由授权开关 include_inspector 统一控制是否下发（默认关闭）。
+ * 注意与 PII 区分：电话/邮箱/证件等仍然恒剔除。
+ */
+const PERSON_NAME_PATTERNS = [
+  /^inspector$/i,
+  /^prev_?inspector$/i,
+  /^recheck_?inspector$/i,
+  /^sampler$/i,
+  /^checker$/i,
+  /^tester$/i,
+  /^operator$/i,
+  /^user$/i,
+]
+
+export function isPersonNameKey(key) {
+  return PERSON_NAME_PATTERNS.some((re) => re.test(key))
+}
 
 export function isPiiKey(key) {
   return PII_KEY_PATTERNS.some((re) => re.test(key))
@@ -83,6 +97,7 @@ function projectValue(value, options = {}, depth = 0) {
     const out = {}
     for (const [k, v] of Object.entries(value)) {
       if (INTERNAL_RESULT_KEYS.has(k)) continue
+      if (isPersonNameKey(k) && options.includePersonNames !== true) continue
       if (isPiiKey(k)) continue
       // 顶层白名单（2026-09-16 审阅 M2）：只放行「字段字典登记过的 result.* 键」；
       // 容器内部（depth>0）仍走递归黑名单，为未来新增的人名类键兜底。
@@ -300,6 +315,8 @@ export function buildOpenRecord(record, grant, ctx = {}) {
     result: projectResultData(resultData, {
       allowedKeys: ctx.allowedResultKeys instanceof Set ? ctx.allowedResultKeys : null,
       onDropped: ctx.onDroppedResultKey,
+      // 检测员姓名不属秘密：由授权开关统一控制（顶层 inspector 与复检内 inspector/prevInspector 同口径）
+      includePersonNames: grant?.include_inspector === true,
     }),
     created_at: toIsoShanghai(record.created_at),
     updated_at: toIsoShanghai(record.updated_at),

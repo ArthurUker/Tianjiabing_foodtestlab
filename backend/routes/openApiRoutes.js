@@ -463,8 +463,12 @@ export function createOpenApiRoutes({ prisma }) {
       const { grant, schema, school } = ctx
 
       // limit：只接受整数（小数向下取整、负数按 1、超大截断 200、非数字回退默认值）
-      const limitRaw = Number.parseInt(String(req.query.limit ?? ''), 10)
-      const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? limitRaw : DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE)
+      // limit：缺失/非数字/0 → 默认 100；负数 → 1；小数 → 向下取整；上限 200（与接入包一致）
+      const rawLimit = String(req.query.limit ?? '').trim()
+      const parsedLimit = Number(rawLimit)
+      const limit = (!rawLimit || !Number.isFinite(parsedLimit) || parsedLimit === 0)
+        ? DEFAULT_PAGE_SIZE
+        : Math.min(Math.max(Math.trunc(parsedLimit), 1), MAX_PAGE_SIZE)
       const allowedTypes = resolveGrantTypes(grant)
       // 字段白名单（与字典同源；2026-09-16 审阅 M2）
       const resultKeyMap = await allowedKeysForSchool(school.code, allowedTypes)
@@ -746,6 +750,7 @@ export function createOpenApiRoutes({ prisma }) {
       )
       const asBool = (v) => (v === 'true' ? true : (v === 'false' ? false : v))
       const conclusionDistribution = { pass: 0, fail: 0, warning: 0, unknown: 0 }
+      const distByType = new Map()
       for (const r of distRows) {
         const minimalResult = {
           riskLevel: r.risk_level,
@@ -758,11 +763,17 @@ export function createOpenApiRoutes({ prisma }) {
         const c = deriveConclusion(r.test_type, minimalResult).final
         if (conclusionDistribution[c] !== undefined) conclusionDistribution[c] += 1
         else conclusionDistribution.unknown += 1
+        const bucket = distByType.get(r.test_type) || { pass: 0, fail: 0, warning: 0, unknown: 0 }
+        if (bucket[c] !== undefined) bucket[c] += 1
+        else bucket.unknown += 1
+        distByType.set(r.test_type, bucket)
       }
 
       const rateOf = (n, d) => (d > 0 ? Number((n / d).toFixed(4)) : null)
       const scopeTotal = rows.reduce((s, r) => s + Number(r.scope_total), 0)
-      const passCount = rows.reduce((s, r) => s + Number(r.pass_count), 0)
+      // 主指标 = 最终结论口径（与 conclusion_distribution 同源）；旧 SQL 指标口径保留为 metric_*
+      const passCount = conclusionDistribution.pass
+      const metricPassCount = rows.reduce((s, r) => s + Number(r.pass_count), 0)
       const excludedInvalid = rows.reduce((s, r) => s + Number(r.excluded_invalid_date), 0)
       const requestOutOfRange = rows.reduce((s, r) => s + Number(r.request_out_of_range), 0)
       const universeTotal = scopeTotal + requestOutOfRange + excludedInvalid
@@ -774,6 +785,9 @@ export function createOpenApiRoutes({ prisma }) {
         total: 0,
         pass_count: 0,
         pass_rate: null,
+        metric_pass_count: 0,
+        metric_pass_rate: null,
+        conclusion_distribution: { pass: 0, fail: 0, warning: 0, unknown: 0 },
         scope_total: 0,
         included_total: 0,
         universe_total: 0,
@@ -785,14 +799,19 @@ export function createOpenApiRoutes({ prisma }) {
       // by_type 覆盖全部授权类型（含 0 条）：此前 0 条类型缺席，调用方无法区分"无数据"与"未开放"
       const byType = rows.map((r) => {
         const t = Number(r.scope_total)
-        const p = Number(r.pass_count)
+        const typeDist = distByType.get(r.test_type) || { pass: 0, fail: 0, warning: 0, unknown: 0 }
+        const p = typeDist.pass
+        const metricP = Number(r.pass_count)
         const ex = Number(r.excluded_invalid_date)
         const oor = Number(r.request_out_of_range)
         return {
           test_type: r.test_type,
           total: t,                    // 兼容旧字段
-          pass_count: p,
+          pass_count: p,               // 最终结论口径（与 conclusion_distribution 同源）
           pass_rate: rateOf(p, t),
+          metric_pass_count: metricP,  // 旧指标口径（按当前保存的 result/colorLevel/riskLevel）
+          metric_pass_rate: rateOf(metricP, t),
+          conclusion_distribution: typeDist,
           scope_total: t,
           included_total: t,
           universe_total: t + oor + ex,
@@ -800,6 +819,7 @@ export function createOpenApiRoutes({ prisma }) {
           excluded: toExcluded(ex),
           request_out_of_range_total: oor,
           pass_rate_detail: { numerator: p, denominator: t, value: rateOf(p, t) },
+          metric_pass_rate_detail: { numerator: metricP, denominator: t, value: rateOf(metricP, t) },
         }
       })
       for (const t of types) if (!byType.some((x) => x.test_type === t)) byType.push(emptyTypeRow(t))
@@ -810,10 +830,13 @@ export function createOpenApiRoutes({ prisma }) {
         school_code: school.code,
         start: eff.start || null,   // 实际生效范围（授权 ∩ 请求），兼容旧字段
         end: eff.end || null,
-        // ── 以下 3 个字段为 v1 既有字段，含义保持不变（兼容旧调用方） ──
+        // ── 主指标：最终结论口径（v1 语义修正，2026-12-05） ──
         total: scopeTotal,
         pass_count: passCount,
         pass_rate: rateOf(passCount, scopeTotal),
+        // ── 旧指标口径（按当前保存的 result/colorLevel/riskLevel；仅供对比，不建议看板使用） ──
+        metric_pass_count: metricPassCount,
+        metric_pass_rate: rateOf(metricPassCount, scopeTotal),
         // ── 可解释口径 ──
         scope_total: scopeTotal,
         included_total: scopeTotal,
@@ -841,19 +864,28 @@ export function createOpenApiRoutes({ prisma }) {
             : '日期缺失、格式非法或日历不存在（无法定位业务日期）',
           identity: 'universe_total = scope_total + request_out_of_range_total + excluded_total',
         },
-        // 数值计算不变；当前 Web 复检会覆盖 result/riskLevel，旧声明“初检口径”并不成立。
-        metric_basis: 'stored_current_result',
-        metric_basis_note: 'pass_rate 的既有 SQL 数值算法未改变：按当前保存的 result/colorLevel/riskLevel 判定。'
-          + '部分 Web 复检会覆盖这些字段，因此它不能承诺为初检指标，也不能在所有类型上等同最终结论。'
-          + '真实初检快照及独立初检/最终统计指标需业务方确定存储和兼容方案。',
+        // 主指标口径：最终结论（复检覆盖后），与明细 conclusion 同源
+        metric_basis: 'conclusion',
+        metric_basis_note: 'pass_count / pass_rate 自 2026-12-05 起改为最终结论口径：'
+          + '与明细 conclusion、conclusion_distribution 同一判定源（复检结果优先）。'
+          + '旧的“按当前保存的 result/colorLevel/riskLevel”数值保留在 metric_pass_count / metric_pass_rate，仅供对比。',
+        legacy_metric_basis: 'stored_current_result',
+        legacy_metric_note: 'metric_pass_* 为旧指标口径：按当前保存的 result/colorLevel/riskLevel 判定，'
+          + '部分 Web 复检会覆盖这些字段，因此它既非初检快照、也不等同最终结论；看板请勿使用。',
         pass_rate_detail: {
           numerator: passCount,
           denominator: scopeTotal,
           value: rateOf(passCount, scopeTotal),
           when_denominator_zero: 'null（不返回 0，避免被误读为全部不合格）',
         },
-        unknown_policy: '未判定（conclusion=unknown）的记录**计入分母**（保留 v1 口径，本轮不改变）；'
-          + '因此 pass_rate 低于 1 **不等于**其余记录都不合格——请用 conclusion 分布解释差值。'
+        metric_pass_rate_detail: {
+          numerator: metricPassCount,
+          denominator: scopeTotal,
+          value: rateOf(metricPassCount, scopeTotal),
+          when_denominator_zero: 'null（不返回 0，避免被误读为全部不合格）',
+        },
+        unknown_policy: '未判定（conclusion=unknown）的记录**计入分母**（保留 v1 口径）；'
+          + '因此 pass_rate 低于 1 **不等于**其余记录都不合格——请用 conclusion_distribution 解释差值。'
           + '改变分母口径（例如仅统计已判定记录）属于指标语义变更，需双方另行约定后以新字段/新版本提供。',
         exclusion_policy: '合格率只统计能定位业务日期、且落在「授权范围 ∩ 请求范围」内的记录。'
           + '「日期缺失/格式非法/日历不存在」的记录仅在授权未限定业务日期范围时才可能计数（见 excluded），'

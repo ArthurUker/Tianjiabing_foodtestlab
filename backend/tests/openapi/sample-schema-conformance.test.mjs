@@ -108,18 +108,17 @@ test('样例一致性：投影输出 ⊆ 字典（顶层键与 result.* 键都�
   }
 })
 
-test('样例一致性：emitted=false 的字段绝不下发（result.inspector / 内部字段）', () => {
+test('样例一致性：emitted=false 字段绝不下发，恒不下发的内部键不泄漏', () => {
   for (const type of ALL_TYPES) {
     const notEmitted = listFieldDescriptors(type).filter((d) => d.emitted === false).map((d) => d.path)
-    assert.ok(notEmitted.length > 0, `${type} 应至少登记一个不下发字段（result.inspector）`)
     const allowed = allowedResultKeys(type)
     for (const { scenario, record } of buildSyntheticSamples(type)) {
       const item = buildOpenRecord(record, GRANT(true), { ...CTX, allowedResultKeys: allowed })
       for (const p of notEmitted) {
         assert.equal(hasPath(item, p), false, `${type}/${scenario}：不下发字段 ${p} 出现在响应中`)
       }
-      // 内部键（黑名单）同样不得泄漏
-      for (const k of ['modificationLogs', 'recheckInspector', 'user']) {
+      // 恒不下发的内部键/账号字段（人名受开关，不在此列）
+      for (const k of ['modificationLogs', 'importUser']) {
         assert.equal(k in (item.result || {}), false, `${type}/${scenario}：内部键 result.${k} 不得下发`)
       }
     }
