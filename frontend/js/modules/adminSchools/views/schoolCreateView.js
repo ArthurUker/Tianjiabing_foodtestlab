@@ -28,6 +28,21 @@ document.getElementById('createForm').addEventListener('submit', async (e) => {
     const adminUsername = document.getElementById('cf_adminUsername').value.trim();
     const adminPassword = document.getElementById('cf_adminPassword').value;
 
+    // HTML pattern 只是浏览器端提示：Chromium 以 v 标志编译，写法不合规时该约束会被**静默丢弃**，
+    // 非法 code 会直接打到后端变成 400。这里与后端 CODE_RE（backend/lib/tenantClient.js）同规则兜底。
+    if (!/^[a-z0-9-]{1,40}$/.test(code)) {
+        showNotice('❌ 学校代码仅允许 1~40 位小写字母、数字或连字符（如 school-a），且不能含下划线/大写/中文', 'error');
+        return;
+    }
+    if (!/^[A-Za-z0-9_]{3,50}$/.test(adminUsername)) {
+        showNotice('❌ 初始管理员用户名需为 3~50 位字母、数字或下划线', 'error');
+        return;
+    }
+    if (!adminPassword || adminPassword.length < 8) {
+        showNotice('❌ 初始密码至少 8 位', 'error');
+        return;
+    }
+
     const btn = document.getElementById('createBtn');
     const btnText = document.getElementById('createBtnText');
     btn.disabled = true;
