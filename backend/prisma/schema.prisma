@@ -574,6 +574,8 @@ model PathogenDevice {
   key_hash       String    @unique
   key_prefix     String // 展示用前缀（如 pdv_3f9c2a1b）
   key_last4      String // 展示用后 4 位
+  online_key_hash     String? @unique
+  online_key_revision String? // Tracks the heartbeat credential generation, including revocation
   // 运行统计（节流累加，非精确计数）
   rate_limit_per_min Int      @default(60)
   ip_whitelist   Json? // IP 白名单（JSON 数组，支持单个 IP 或 CIDR）；为空 = 不限制
@@ -745,6 +747,7 @@ model PathogenOnlineStation {
   snapshot     Json
   draft        Json?
   wake_request String?
+  key_revision String?
 }
 
 model PathogenOnlineRun {

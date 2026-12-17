@@ -11,6 +11,8 @@
 */
 import { escapeHtml } from '../ui.js';
 
+import { initPathogenStationConfig } from './pathogenStationConfig.js';
+
 const UPLOAD_ENDPOINT = '/api/open/pathogen-device/upload';
 
 /* ─────────── 接口使用指导（界面与「下载 MD 文档」的唯一事实源） ───────────
@@ -247,6 +249,7 @@ export { GUIDE_MD, renderMdBlocks };
 export function initPathogenDeviceView({ API_BASE, authHeaders, notify }) {
     // 跨校查看哨兵：选中它 = 不按学校过滤（后端 GET /api/admin/pathogen-devices 不传 school_code 即返回全部）
     const ALL_SCHOOLS = '__all__';
+    const openStationConfig = initPathogenStationConfig({ api, notify });
 
     const state = {
         schools: [],        // [{ code, name, status }]
@@ -631,6 +634,7 @@ export function initPathogenDeviceView({ API_BASE, authHeaders, notify }) {
                 <td class="px-4 py-3 text-center whitespace-nowrap">
                     ${isActiveRow ? `
                     <button class="px-2.5 py-1.5 text-xs bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100" data-act="replace" data-id="${escapeHtml(d.id)}" title="设备故障换替代设备：结束当前绑定并启用新设备编号（历史保留）"><i class="fas fa-exchange-alt mr-1"></i>变更编号</button>` : ''}
+                    <button class="px-2.5 py-1.5 text-xs bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100" data-act="station-config" data-id="${escapeHtml(d.id)}">联机设置</button>
                     <button class="px-2.5 py-1.5 text-xs bg-blue-50 text-blue-700 rounded hover:bg-blue-100" data-act="edit" data-id="${escapeHtml(d.id)}"><i class="fas fa-edit mr-1"></i>编辑</button>
                     ${isActiveRow ? `
                     <button class="px-2.5 py-1.5 text-xs bg-amber-50 text-amber-700 rounded hover:bg-amber-100" data-act="rotate" data-id="${escapeHtml(d.id)}" title="轮换后旧密钥立即失效"><i class="fas fa-key mr-1"></i>轮换</button>
@@ -1059,6 +1063,11 @@ export function initPathogenDeviceView({ API_BASE, authHeaders, notify }) {
                     return;
                 }
                 return openModal(null);
+            }
+            if (act === 'station-config') {
+                const device = state.devices.find((row) => row.id === id);
+                if (device) openStationConfig(device);
+                return;
             }
             if (act === 'guide') return openGuide();
             if (act === 'pk-create') return createPlatformKey();

@@ -12,7 +12,7 @@ import { sha256 } from '../../lib/pathogenOnline.js'
 import { generateDeviceKey } from '../../lib/pathogenDevice.js'
 
 const database = process.env.PATHOGEN_ONLINE_TEST_DB_URL
-const stationKey = randomUUID()
+const previousStationKey = randomUUID()
 const selected = { state: 'ready', chipNumber: 'Fixture-1', panel: '8', projects: [{ id: 'target-1', name: '测试位点' }], selectable: true }
 
 test('联机任务在独立数据库中领取、完成、重传和中止', { skip: !database }, async (t) => {
@@ -48,25 +48,34 @@ test('联机任务在独立数据库中领取、完成、重传和中止', { ski
   const app = express()
   app.use(express.json())
   const routes = createPathogenOnlineRoutes({
-    prisma, stationConfig: JSON.stringify({ [device.id]: sha256(stationKey) }),
+    prisma, stationConfig: JSON.stringify({ [device.id]: sha256(previousStationKey) }),
     authenticateUser(req, res, next) {
       const account = req.get('Fixture-Account')
       req.user = {
         userId: operator.id, username: operator.username,
-        schoolCode: account === 'cross-school' ? anotherCode : schoolCode,
-        role: account === 'viewer' ? 'viewer' : 'operator',
+        schoolCode: account === 'admin' ? null : account === 'cross-school' ? anotherCode : schoolCode,
+        role: account === 'admin' ? 'admin' : account === 'viewer' ? 'viewer' : 'operator',
       }
       next()
     },
     requireEditorOrAbove(req, res, next) {
       return req.user.role === 'viewer' ? res.status(403).end() : next()
     },
+    requirePlatformSuperAdmin(req, res, next) {
+      return req.user.role === 'admin' && !req.user.schoolCode ? next() : res.status(403).end()
+    },
   })
+  app.use('/admin', routes.admin)
   app.use('/dashboard', routes.dashboard)
   app.use('/station', routes.station)
   app.use('/upload', createPathogenDeviceUploadRoutes({ prisma }))
   const api = request(app)
   const devicePath = `/dashboard/devices/${device.id}`
+  const adminPath = `/admin/${device.id}`
+  let stationKey = previousStationKey
+  const connection = (credential) => api.get('/station/connection').set('X-Station-Key', credential)
+  const issue = () => api.post(`${adminPath}/online-key`).set('Fixture-Account', 'admin')
+  const onlineConfig = () => api.get(`${adminPath}/online`).set('Fixture-Account', 'admin')
   const postStation = (path, body) => api.post(`/station${path}`).set('X-Station-Key', stationKey).send(body)
   const heartbeat = (body = selected) => postStation('/heartbeat', body)
   const runEvent = (id, event, sequence, progress) => postStation(`/runs/${id}/events`, { event, sequence, ...progress })
@@ -78,6 +87,24 @@ test('联机任务在独立数据库中领取、完成、重传和中止', { ski
     projectIds: ['target-1'], remarks: '线上任务备注',
   }
 
+  assert.equal((await api.get(`${adminPath}/online`)).status, 403)
+  assert.equal((await api.post(`${adminPath}/online-key`)).status, 403)
+  assert.equal((await connection(previousStationKey)).status, 200)
+  assert.equal((await connection(key.plain)).status, 401)
+  const issued = await issue()
+  assert.equal(issued.status, 200)
+  assert.equal(issued.headers['cache-control'], 'no-store')
+  stationKey = issued.body.data.stationKey
+  assert.match(stationKey, /^vhst_[A-Za-z0-9_-]+$/)
+  assert.equal((await prisma.pathogenDevice.findUnique({ where: { id: device.id } })).online_key_hash, sha256(stationKey))
+  assert.equal((await connection(previousStationKey)).status, 401)
+  assert.equal((await connection(stationKey)).body.deviceNo, number)
+  assert.equal((await connection(stationKey)).body.schoolOnlineEnabled, false)
+  const initialConfig = (await onlineConfig()).body.data
+  assert.equal(initialConfig.keyConfigured, true)
+  assert.equal(initialConfig.lastSeenAt, null)
+  assert.equal(JSON.stringify(initialConfig).includes(stationKey), false)
+  assert.equal(JSON.stringify(initialConfig).includes(sha256(stationKey)), false)
   assert.equal((await api.post('/station/heartbeat').set('X-API-Key', key.plain).send(selected)).status, 401)
   assert.deepEqual((await api.get('/dashboard/availability')).body, { enabled: false })
   assert.equal((await api.get('/dashboard/devices')).status, 403)
@@ -93,6 +120,8 @@ test('联机任务在独立数据库中领取、完成、重传和中止', { ski
   const wake = (await heartbeat({ state: 'host_not_running' })).body.wakeRequest
   assert.ok(wake)
   assert.equal((await heartbeat({ ...selected, wakeAck: wake })).body.wakeRequest, null)
+  assert.equal((await onlineConfig()).body.data.connectionState, 'ready')
+  assert.ok((await onlineConfig()).body.data.lastSeenAt)
   assert.equal((await api.put(`${devicePath}/draft`).send(form)).status, 200)
   assert.equal((await heartbeat()).body.draft.fields.sampleId, form.sampleId)
   assert.equal((await submit({ ...form, projectIds: ['invalid'] })).status, 422)
@@ -162,5 +191,18 @@ test('联机任务在独立数据库中领取、完成、重传和中止', { ski
   assert.equal((await runEvent(stoppedId, 'reset', 3, { resetConfirmed: true })).body.run.status, 'aborted')
   assert.equal((await postReport({ ...report, DetectionNumber: command.detectionNumber, ChipNumber: nextChip })).body.code, 'ONLINE_RESULT_BLOCKED')
   assert.equal(await db.testRecord.count(), 1)
+  const retiredKey = stationKey
+  stationKey = (await issue()).body.data.stationKey
+  assert.equal((await connection(retiredKey)).status, 401)
+  assert.equal((await connection(stationKey)).status, 200)
+  assert.equal((await onlineConfig()).body.data.lastSeenAt, null)
+  assert.equal((await heartbeat()).status, 200)
+  assert.equal((await onlineConfig()).body.data.connectionState, 'ready')
+  assert.equal((await api.delete(`${adminPath}/online-key`).set('Fixture-Account', 'admin')).status, 200)
+  assert.equal((await connection(stationKey)).status, 401)
+  assert.equal((await connection(previousStationKey)).status, 401)
+  assert.equal((await onlineConfig()).body.data.keyConfigured, false)
+  assert.equal((await api.get('/dashboard/devices')).body.devices.length, 0)
+  assert.equal((await postReport(report)).status, 200)
   assert.equal((await prisma.pathogenOnlineRun.findUnique({ where: { id: stoppedId } })).audit.some((event) => event.archiveRef === 'aborted-fixture'), true)
 })

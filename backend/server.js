@@ -501,6 +501,8 @@ app.use('/api/public/friendly-links', publicFriendlyLinkRoutes)
 // ⚠️ 挂载顺序同 Open API：必须在下方 `app.use('/api', recognitionRoutes)` **之前**，
 //    否则设备上传会被其全局 authenticateUser 拦成 401。
 const adminPathogenDeviceRoutes = createAdminPathogenDeviceRoutes({ prisma, authenticateUser, requirePlatformSuperAdmin })
+const pathogenOnline = createPathogenOnlineRoutes({ prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin })
+app.use('/api/admin/pathogen-devices', pathogenOnline.admin)
 app.use('/api/admin/pathogen-devices', adminPathogenDeviceRoutes)
 const pathogenDeviceUploadRoutes = createPathogenDeviceUploadRoutes({ prisma })
 app.use('/api/open/pathogen-device', pathogenDeviceUploadRoutes)
@@ -513,7 +515,6 @@ app.use('/api/open/pathogen-device', (err, req, res, next) => {
     next(err)
 })
 
-const pathogenOnline = createPathogenOnlineRoutes({ prisma, authenticateUser, requireEditorOrAbove })
 app.use('/api/pathogen-online', pathogenOnline.dashboard)
 app.use('/api/open/pathogen-online', pathogenOnline.station)
 

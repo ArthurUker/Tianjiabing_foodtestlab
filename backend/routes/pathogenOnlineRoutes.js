@@ -1,5 +1,6 @@
 import express from 'express'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { writeAdminOpsLog } from '../lib/auditLog.js'
 import { PATHOGEN_SAMPLE_TYPES } from '../lib/pathogenRisk.js'
 import { isWriteBarrierActive } from '../lib/tenantWriteBarrier.js'
 import { ipAllowed, normalizeIp } from '../lib/openApiKeys.js'
@@ -53,6 +54,11 @@ const bindingSelect = {
   name: true,
   school_code: true,
   ip_whitelist: true,
+  online_key_revision: true,
+}
+
+function currentStation(device, station) {
+  return station && station.key_revision === device.online_key_revision ? station : null
 }
 
 function stationView(device, station, run) {
@@ -86,12 +92,19 @@ function progressFrom(body) {
 }
 
 export function createPathogenOnlineRoutes({
-  prisma, authenticateUser, requireEditorOrAbove, stationConfig = process.env.PATHOGEN_ONLINE_STATIONS,
+  prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin, stationConfig = process.env.PATHOGEN_ONLINE_STATIONS,
 }) {
   const dashboard = express.Router()
   const station = express.Router()
+  const admin = express.Router()
   const stationKeys = parseStationKeys(stationConfig)
-  const registeredBindings = [...stationKeys.values()]
+  const registeredBindings = new Set(stationKeys.values())
+  const configuredDevice = {
+    OR: [
+      { online_key_hash: { not: null } },
+      { id: { in: [...registeredBindings] }, online_key_revision: null },
+    ],
+  }
   const runs = prisma.pathogenOnlineRun
   const stations = prisma.pathogenOnlineStation
 
@@ -103,9 +116,8 @@ export function createPathogenOnlineRoutes({
   }
 
   async function dashboardDevice(req) {
-    if (!registeredBindings.includes(req.params.deviceId)) return null
     return prisma.pathogenDevice.findFirst({
-      where: { ...activeBindings(), id: req.params.deviceId, school_code: req.user.schoolCode },
+      where: { ...activeBindings(), id: req.params.deviceId, school_code: req.user.schoolCode, AND: configuredDevice },
       select: bindingSelect,
     })
   }
@@ -136,7 +148,7 @@ export function createPathogenOnlineRoutes({
     const schoolCode = req.user.schoolCode
     const [devices, canteens] = await Promise.all([
       prisma.pathogenDevice.findMany({
-        where: { ...activeBindings(), school_code: schoolCode, id: { in: registeredBindings } },
+        where: { ...activeBindings(), school_code: schoolCode, AND: configuredDevice },
         select: bindingSelect,
         orderBy: { device_no: 'asc' },
       }),
@@ -154,7 +166,7 @@ export function createPathogenOnlineRoutes({
           orderBy: { created_at: 'desc' },
         })
       }
-      const view = stationView(device, status, run)
+      const view = stationView(device, currentStation(device, status), run)
       if (active && ACTIVE_RUN.includes(active.status) && !boundRun(active, device)) view.station = { state: 'busy' }
       return view
     }))
@@ -206,7 +218,7 @@ export function createPathogenOnlineRoutes({
       loadSchoolCanteens(prisma, device.school_code),
     ])
     if (current && ACTIVE_RUN.includes(current.status)) return fail(res, 409, '该设备已有未结束的联机任务')
-    if (!stationIsFresh(status) || status.snapshot.state !== 'ready') return fail(res, 409, '设备尚未就绪，请检查上位机和芯片')
+    if (!stationIsFresh(currentStation(device, status)) || status.snapshot.state !== 'ready') return fail(res, 409, '设备尚未就绪，请检查上位机和芯片')
     const parameters = parametersFromForm(req.body, canteens, status.snapshot)
     if (!parameters) return fail(res, 422, '请核对食堂、样本信息、芯片编号和检测项目')
     try {
@@ -243,13 +255,23 @@ export function createPathogenOnlineRoutes({
   station.use(protect(async (req, res, next) => {
     res.set('Cache-Control', 'no-store')
     const key = req.get('X-Station-Key')
-    const binding = key && key.length <= 200 ? stationKeys.get(sha256(key)) : null
-    if (!binding) return fail(res, 401, '联机工作站凭据无效')
+    if (!key || key.length > 200) return fail(res, 401, '联机工作站凭据无效')
+    const hash = sha256(key)
+    const legacyBinding = stationKeys.get(hash)
     const device = await prisma.pathogenDevice.findFirst({
-      where: { ...activeBindings(), id: binding },
+      where: {
+        ...activeBindings(),
+        AND: {
+          OR: [
+            { online_key_hash: hash },
+            ...(legacyBinding ? [{ id: legacyBinding, online_key_revision: null }] : []),
+          ],
+        },
+      },
       select: bindingSelect,
     })
-    if (!device || !ipAllowed(normalizeIp(req.ip), device.ip_whitelist)) {
+    if (!device) return fail(res, 401, '联机工作站凭据无效')
+    if (!ipAllowed(normalizeIp(req.ip), device.ip_whitelist)) {
       return fail(res, 403, '设备联机授权已失效')
     }
     const school = await schoolAccess(device.school_code)
@@ -259,15 +281,22 @@ export function createPathogenOnlineRoutes({
     next()
   }))
 
+  station.get('/connection', (req, res) => res.json({
+    deviceNo: req.stationDevice.device_no,
+    schoolOnlineEnabled: req.stationEnabled,
+    heartbeatIntervalSeconds: 2,
+  }))
+
   station.post('/heartbeat', protect(async (req, res) => {
     const device = req.stationDevice
     const snapshot = stationSnapshot(req.body)
     if (!snapshot) return fail(res, 400, '工作站状态参数不完整')
     const last_seen_at = new Date()
+    const report = { last_seen_at, snapshot, key_revision: device.online_key_revision }
     const status = await stations.upsert({
       where: { binding_id: device.id },
-      create: { binding_id: device.id, last_seen_at, snapshot },
-      update: { last_seen_at, snapshot },
+      create: { binding_id: device.id, ...report },
+      update: report,
     })
     let wakeRequest = status.wake_request
     if (wakeRequest && req.body.wakeAck === wakeRequest) {
@@ -301,7 +330,7 @@ export function createPathogenOnlineRoutes({
     if (run.status !== 'queued') return fail(res, 409, '启动指令已过期、已领取或已取消')
     if (isWriteBarrierActive(device.school_code)) return fail(res, 503, '学校正在恢复数据，请稍后重试')
     const status = await stations.findUnique({ where: { binding_id: device.id } })
-    if (!stationIsFresh(status) ||
+    if (!stationIsFresh(currentStation(device, status)) ||
         !parametersFromForm({ ...run.parameters, projectIds: run.parameters.projects.map((item) => item.id) },
           [run.parameters.canteen], status.snapshot) ||
         text(req.body?.chipNumber, 64) !== run.parameters.chipNumber) {
@@ -340,7 +369,76 @@ export function createPathogenOnlineRoutes({
     return res.json({ run: publicRun(updated) })
   }))
 
+  if (requirePlatformSuperAdmin) {
+    const adminGuard = [authenticateUser, requirePlatformSuperAdmin]
+    const configuration = (id) => prisma.pathogenDevice.findUnique({
+      where: { id },
+      select: { ...bindingSelect, status: true, disabled_at: true, valid_from: true, valid_to: true, online_key_hash: true },
+    })
+    const bindingIsActive = (device) => {
+      const now = Date.now()
+      return device.status === 'active' && !device.disabled_at && device.valid_from.getTime() <= now &&
+        (!device.valid_to || device.valid_to.getTime() > now)
+    }
+
+    admin.get('/:id/online', ...adminGuard, protect(async (req, res) => {
+      res.set('Cache-Control', 'no-store')
+      const device = await configuration(req.params.id)
+      if (!device) return fail(res, 404, '设备绑定不存在')
+      const configured = Boolean(device.online_key_hash ||
+        (!device.online_key_revision && registeredBindings.has(device.id)))
+      const [school, stationState] = await Promise.all([
+        schoolAccess(device.school_code),
+        configured ? stations.findUnique({ where: { binding_id: device.id } }) : null,
+      ])
+      const status = currentStation(device, stationState)
+      return res.json({ data: {
+        deviceNo: device.device_no,
+        schoolCode: device.school_code,
+        canIssue: school?.status === 'active' && bindingIsActive(device),
+        schoolOnlineEnabled: school?.pathogen_online_enabled === true,
+        keyConfigured: configured,
+        lastSeenAt: status?.last_seen_at || null,
+        connectionState: stationIsFresh(status) ? status.snapshot.state : 'offline',
+      } })
+    }))
+
+    function changeStationKey(issue) {
+      return protect(async (req, res) => {
+        res.set('Cache-Control', 'no-store')
+        const device = await configuration(req.params.id)
+        if (!device) return fail(res, 404, '设备绑定不存在')
+        const where = { id: device.id, online_key_revision: device.online_key_revision }
+        if (issue) {
+          const school = await schoolAccess(device.school_code)
+          if (school?.status !== 'active' || !bindingIsActive(device)) {
+            return fail(res, 409, '只有启用学校的有效设备绑定可以签发联机密钥')
+          }
+          Object.assign(where, activeBindings())
+        }
+        const stationKey = issue ? `vhst_${randomBytes(32).toString('base64url')}` : null
+        const result = await prisma.pathogenDevice.updateMany({
+          where,
+          data: { online_key_hash: stationKey ? sha256(stationKey) : null, online_key_revision: randomUUID() },
+        })
+        if (!result.count) return fail(res, 409, '设备配置已变化，请刷新后重试')
+        await writeAdminOpsLog(prisma, {
+          action: issue ? 'pathogen_online_station_key_issue' : 'pathogen_online_station_key_revoke',
+          actor: req.user?.userId || null,
+          targetId: device.id,
+          targetSchoolCode: device.school_code,
+          details: { deviceNo: device.device_no },
+        }).catch((err) => console.warn('[pathogen-online] 联机密钥审计失败', err.code || err.name))
+        return res.json({ data: issue ? { stationKey } : { revoked: true } })
+      })
+    }
+
+    admin.post('/:id/online-key', ...adminGuard, changeStationKey(true))
+    admin.delete('/:id/online-key', ...adminGuard, changeStationKey(false))
+  }
+
+  admin.use(handleError)
   dashboard.use(handleError)
   station.use(handleError)
-  return { dashboard, station }
+  return { dashboard, station, admin }
 }
