@@ -574,8 +574,6 @@ model PathogenDevice {
   key_hash       String    @unique
   key_prefix     String // 展示用前缀（如 pdv_3f9c2a1b）
   key_last4      String // 展示用后 4 位
-  online_key_hash     String? @unique
-  online_key_revision String? // Tracks the heartbeat credential generation, including revocation
   // 运行统计（节流累加，非精确计数）
   rate_limit_per_min Int      @default(60)
   ip_whitelist   Json? // IP 白名单（JSON 数组，支持单个 IP 或 CIDR）；为空 = 不限制
@@ -747,7 +745,45 @@ model PathogenOnlineStation {
   snapshot     Json
   draft        Json?
   wake_request String?
-  key_revision String?
+}
+
+// 平台级通用联机密钥（方案 A，public 权威副本，单活语义）
+model PathogenOnlineKey {
+  id           String    @id @default(cuid())
+  key_hash     String    @unique
+  key_prefix   String
+  key_last4    String
+  status       String    @default("active") // active / disabled
+  disabled_at  DateTime?
+  last_used_at DateTime?
+  created_by   String?
+  created_at   DateTime  @default(now())
+  updated_at   DateTime  @updatedAt
+
+  @@index([status])
+}
+
+// 联机检测设备绑定台账（public 权威副本，与自动上传 PathogenDevice 完全独立）
+model PathogenOnlineDevice {
+  id              String    @id @default(cuid())
+  device_no       String    @unique
+  school_code     String
+  name            String?
+  binding_user_id String
+  default_canteen String?
+  status          String    @default("active") // active / disabled
+  ip_whitelist    Json?
+  disabled_at     DateTime?
+  disabled_reason String?
+  last_seen_at    DateTime?
+  result_count    Int       @default(0)
+  last_result_at  DateTime?
+  created_by      String?
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
+
+  @@index([school_code])
+  @@index([status])
 }
 
 model PathogenOnlineRun {

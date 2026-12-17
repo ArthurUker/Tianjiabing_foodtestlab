@@ -209,6 +209,11 @@
                         <i class="fas fa-file-code"></i><span class="admin-sidebar__subitem-label">原始上报报文</span>
                     </button>
                 </div>
+                <!-- 病原体联机（2026-12-17）：独立一级菜单，与「病原体设备」自动上传相互隔离；
+                     配置全平台通用联机密钥（X-Online-Key）与联机设备↔学校绑定台账。 -->
+                <button class="admin-sidebar__item" data-view="pathogenonline" data-desc="病原体联机检测：管理全平台通用联机密钥、联机设备与学校绑定，以及现场工作站心跳与断网补传接口。" type="button">
+                    <i class="fas fa-satellite-dish"></i><span class="admin-sidebar__item-label">病原体联机</span>
+                </button>
                 <!-- 测试报告：二级菜单（测试任务 / 问题反馈 / 问题总览）。
                      TR-Rewrite：原生视图模块，废弃 iframe + test-report.html + docs 产物。
                      三视图对齐检测业务模型：任务=计划内执行、反馈=计划外上报、总览=记录列表。 -->
@@ -414,7 +419,7 @@
                         <input type="checkbox" id="bf_pathogenOnlineEnabled" class="w-4 h-4 rounded border-gray-300">
                         <span class="text-sm text-gray-700 font-medium">显示病原体联机检测入口</span>
                     </label>
-                    <p class="text-xs text-gray-500 mt-1">默认关闭。保存后，该校用户可在病原体检测页看到入口。设备编号、接口地址和密钥在「病原体设备 → 设备管理」里配置。</p>
+                    <p class="text-xs text-gray-500 mt-1">默认关闭。保存后，该校用户可在病原体检测页看到入口。通用联机密钥与联机设备绑定请在左侧独立菜单「病原体联机」中配置（与「病原体设备」自动上传相互独立）。</p>
                 </div>
 
                 <!-- 校徽排版：属于「基本信息」，与上方校徽在「保存修改」时一并保存 -->
@@ -1086,6 +1091,8 @@
         import { initFriendlyLinksView } from '/js/modules/adminSchools/views/friendlyLinksView.js';
         // 「病原体设备」视图（2026-10-14 VirusHunter2.0B 对接：设备编号 → 学校映射 + 密钥签发）
         import { initPathogenDeviceView } from '/js/modules/adminSchools/views/pathogenDeviceView.js';
+        // 「病原体联机」独立视图（2026-12-17：通用联机密钥 + 联机设备↔学校绑定）
+        import { initPathogenOnlineAdminView } from '/js/modules/adminSchools/views/pathogenOnlineAdminView.js';
         // 病原体设备 · 二级菜单「原始上报报文」（2026-11-03，方案 B 归档，仅超管可见）
         import { initPathogenPayloadView } from '/js/modules/adminSchools/views/payloadArchiveView.js';
         // 「测试报告」三视图（TR-Rewrite：测试任务 / 问题反馈 / 问题总览）
@@ -1186,6 +1193,8 @@
         initFriendlyLinksView({ API_BASE, authHeaders, notify: showNotice });
         // 病原体设备视图（设备编号→学校映射 + 密钥签发，super_admin 专属）
         initPathogenDeviceView({ API_BASE, authHeaders, notify: showNotice });
+        // 病原体联机视图（独立一级菜单：通用联机密钥 + 联机设备绑定，super_admin 专属）
+        initPathogenOnlineAdminView({ API_BASE, authHeaders, notify: showNotice });
         // 原始上报报文面板（依赖设备视图已渲染的 DOM，故紧随其后初始化）
         initPathogenPayloadView({ API_BASE, authHeaders, notify: showNotice });
         initKpiPoller();
@@ -1958,6 +1967,7 @@
     <!-- 友情链接视图（2026-09-28）：骨架由 views/friendlyLinksView.js 动态渲染 -->
     <section id="adminViewLinks" class="admin-view hidden" data-view="links"></section>
     <section id="adminViewPathogenDevices" class="admin-view hidden" data-view="pathogendevices"></section>
+    <section id="adminViewPathogenOnline" class="admin-view hidden" data-view="pathogenonline"></section>
 
     <!-- 测试报告视图（TR-Rewrite）：
          原生三视图（测试任务 / 问题反馈 / 问题总览），由 views/testReports/ 模块

@@ -196,6 +196,7 @@ app.use('/api/feedback', express.json({ limit: process.env.BODY_LIMIT_FEEDBACK |
 // 病原体设备上报（VirusHunter2.0B）：单次报告含荧光数组，2MB 上限先于全局放行，
 // 超限由本路径级解析器以 413 拒绝（厂商文档：失败需返回可读原因，设备退避重试）
 app.use('/api/open/pathogen-device', express.json({ limit: '2mb' }))
+app.use('/api/open/pathogen-online/results', express.json({ limit: '2mb' }))
 app.use(['/api/pathogen-online', '/api/open/pathogen-online'], express.json({ limit: '32kb' }))
 // Compact recognition metadata only. Original photographs use a separate raw
 // binary parser on the authenticated endpoint, never base64 JSON.
@@ -502,7 +503,7 @@ app.use('/api/public/friendly-links', publicFriendlyLinkRoutes)
 //    否则设备上传会被其全局 authenticateUser 拦成 401。
 const adminPathogenDeviceRoutes = createAdminPathogenDeviceRoutes({ prisma, authenticateUser, requirePlatformSuperAdmin })
 const pathogenOnline = createPathogenOnlineRoutes({ prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin })
-app.use('/api/admin/pathogen-devices', pathogenOnline.admin)
+app.use('/api/admin/pathogen-online', pathogenOnline.admin)
 app.use('/api/admin/pathogen-devices', adminPathogenDeviceRoutes)
 const pathogenDeviceUploadRoutes = createPathogenDeviceUploadRoutes({ prisma })
 app.use('/api/open/pathogen-device', pathogenDeviceUploadRoutes)
@@ -517,6 +518,15 @@ app.use('/api/open/pathogen-device', (err, req, res, next) => {
 
 app.use('/api/pathogen-online', pathogenOnline.dashboard)
 app.use('/api/open/pathogen-online', pathogenOnline.station)
+app.use('/api/open/pathogen-online', (err, req, res, next) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413)) {
+        return res.status(413).json({ code: 'PAYLOAD_TOO_LARGE', message: '请求体超过限制，请检查荧光数组等字段大小', data: null })
+    }
+    if (err && err.type === 'entity.parse.failed') {
+        return res.status(400).json({ code: 'INVALID_JSON', message: 'JSON 格式无效', data: null })
+    }
+    next(err)
+})
 
 // ====== Test Result Routes（临时测试工具：测试结果上报，任意登录用户）======
 const testResultRoutes = createTestResultRoutes(userManager, prisma)

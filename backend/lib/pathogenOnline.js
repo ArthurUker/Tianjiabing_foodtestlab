@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { PATHOGEN_SAMPLE_TYPES } from './pathogenRisk.js'
 
 export const ACTIVE_RUN = ['queued', 'starting', 'running', 'cancel_requested', 'reset_pending', 'awaiting_result']
@@ -6,6 +6,8 @@ export const STATION_FRESH_MS = 12_000
 export const START_WINDOW_MS = 15_000
 export const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 export const ONLINE_RESULT_PREFIX = 'VH-ONLINE-'
+export const ONLINE_KEY_PREFIX = 'vhon_'
+export const ONLINE_DEVICE_NO_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 const STATION_STATES = new Set(['host_not_running', 'device_disconnected', 'chip_missing', 'ready', 'busy', 'fault', 'checking'])
 const CHIP_PANELS = new Set(['25', '19', '8'])
@@ -18,6 +20,30 @@ export function text(value, max) {
 
 export function sha256(value) {
   return createHash('sha256').update(value).digest('hex')
+}
+
+export function generateOnlineKey() {
+  const plain = `${ONLINE_KEY_PREFIX}${randomBytes(32).toString('base64url')}`
+  return {
+    plain,
+    hash: sha256(plain),
+    prefix: plain.slice(0, 13),
+    last4: plain.slice(-4),
+  }
+}
+
+export function extractOnlineKey(req) {
+  const direct = req.get('X-Online-Key')
+  if (typeof direct === 'string' && direct.trim()) {
+    const token = direct.trim()
+    return token.startsWith(ONLINE_KEY_PREFIX) && token.length <= 200 ? token : null
+  }
+  const auth = req.get('Authorization')
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+    const token = auth.slice(7).trim()
+    return token.startsWith(ONLINE_KEY_PREFIX) && token.length <= 200 ? token : null
+  }
+  return null
 }
 
 export function stationSnapshot(body) {
@@ -109,9 +135,9 @@ export function runIdFromDetectionNumber(value) {
   return UUID.test(id) ? id : null
 }
 
-export async function authorizeOnlineResult(db, runId, device, authMode, payload, rawBody) {
+export async function authorizeOnlineResult(db, runId, onlineDevice, payload, rawBody) {
   const run = UUID.test(runId) ? await db.pathogenOnlineRun.findUnique({ where: { id: runId } }) : null
-  if (authMode !== 'device' || !run || run.binding_id !== device.id || run.school_code !== device.school_code) {
+  if (!run || run.binding_id !== onlineDevice.id || run.school_code !== onlineDevice.school_code) {
     return { status: 403, code: 'ONLINE_RUN_UNAUTHORIZED', message: '联机结果与当前设备绑定不一致' }
   }
   if (run.status !== 'awaiting_result' && run.status !== 'completed') {
