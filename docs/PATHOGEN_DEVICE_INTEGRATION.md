@@ -420,15 +420,16 @@ public.PathogenDevice（权威副本，prisma migrate 管理；应用层只用�
 
 ### 工作站对接
 
-工作站使用 HTTPS 请求 `/api/open/pathogen-online`。建议状态间隔约 2 秒。看板打开时每 2.5 秒刷新状态，超过 12 秒没有工作站心跳时显示通信中断，最近进度和任务记录可继续查看。
+工作站使用 HTTPS 请求 `/api/open/pathogen-online`，认证头使用 `X-Online-Key` + `X-Device-No`（不与 `X-API-Key` 通用）。建议状态间隔约 2 秒。看板打开时每 2.5 秒刷新状态，超过 12 秒没有工作站心跳时显示通信中断，最近进度和任务记录可继续查看。
 
 | 方法与相对路径 | 请求及处理 |
 |---|---|
-| `GET /connection` | 使用 `X-Station-Key` 检查 Windows 到平台的 HTTPS 连接及设备绑定，返回 `deviceNo`、学校开关状态和心跳间隔。此请求不会生成设备心跳或领取任务。 |
+| `GET /connection` | 检查 Windows 到平台的 HTTPS 连接及设备绑定，返回 `deviceNo`、学校信息、学校开关状态和心跳间隔。此请求不会生成设备心跳或领取任务。 |
+| `GET /bootstrap` | 拉取本校食堂名单、样本类型、默认食堂与学校联机开关状态，供现场工作站断网离线缓存使用。 |
 | `POST /heartbeat` | `state` 是 `host_not_running`、`device_disconnected`、`chip_missing`、`checking`、`ready`、`busy`、`fault` 之一。可带 `message`。就绪时提供 `chipNumber`、`panel`（字符串 25/19/8）、`projects: [{id,name}]`、`selectable`。回执含设备编号、后台启动请求、草稿及当前任务。 |
 | `POST /runs/:id/claim` | 工作站再次实读芯片，提交 `{chipNumber}`。服务端仅一个领取请求可成功，等待领取的开始指令 15 秒后过期。首次领取回应包含正式任务参数和专用结果编号。 |
 | `POST /runs/:id/events` | 每个事件包含递增 `sequence`、`event`。进度可带 `percent`、`elapsedSeconds`、`remainingSeconds`、`phase`、`message`，进度缺项用 null，数值来自仪器。可重复提交相同事件序号。 |
-| 现有 `POST /api/open/pathogen-device/upload` | 正常结束并成功取得 `awaiting_result` 回执后，使用设备专属上传密钥与工作站收到的 `DetectionNumber=VH-ONLINE-<任务 UUID>`。平台按该任务回填业务样本号等字段，复用原有自动入库和复测处理。相同报文重传时返回同一个报告号。 |
+| `POST /results` | 独立联机结果入库接口（支持联网任务 `VH-ONLINE-<任务UUID>`/`runId` 入库，也支持断网本地运行后恢复联网补传 `onlineParameters`）。平台按芯片号与内容指纹幂等去重，写入所属学校 `TestRecord`（与 `POST /api/open/pathogen-device/upload` 彻底分离）。 |
 
 心跳可能返回 `wakeRequest`。工作站用该 ID 去重，在本机调起 VirusHunter 的后台／托盘入口，再用 `wakeAck` 回传同一 ID。现场服务仍在线且可控制上位机时，才能从看板调起。工作站本身离线时，看板显示断线，重试只刷新连接状态。
 
