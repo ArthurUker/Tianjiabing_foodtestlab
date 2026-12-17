@@ -51,6 +51,9 @@ export async function openDetail(code) {
     document.getElementById('bf_themeColorPicker').value = school.theme_color || '#1a73e8';
     document.getElementById('bf_logoUrl').value = school.logo_url || '';
     document.getElementById('bf_status').value = school.status || 'active';
+    const onlineCheckbox = document.getElementById('bf_pathogenOnlineEnabled');
+    onlineCheckbox.checked = school.pathogen_online_enabled === true;
+    onlineCheckbox.defaultChecked = onlineCheckbox.checked;
     updateLogoPreview(school.logo_url);
 
     // XR-04：进入某校配置页时，管理后台自身应用该校主题色
@@ -391,8 +394,11 @@ document.getElementById('basicForm').addEventListener('submit', async (e) => {
     const btn = document.getElementById('saveBasicBtn');
     btn.disabled = true;
     btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>保存中...';
+    const onlineCheckbox = document.getElementById('bf_pathogenOnlineEnabled');
+    const onlineEnabled = onlineCheckbox.checked;
+    const schoolCode = state.currentSchoolCode;
     try {
-        const resp = await adminFetch(`/api/admin/schools/${state.currentSchoolCode}`, {
+        const resp = await adminFetch(`/api/admin/schools/${schoolCode}`, {
             method: 'PUT',
             body: JSON.stringify({
                 name: document.getElementById('bf_name').value.trim(),
@@ -403,11 +409,13 @@ document.getElementById('basicForm').addEventListener('submit', async (e) => {
                 canteens: getCanteenValues(),
                 // RBAC 收敛：访客功能开关（boolean）
                 guestEnabled: (document.getElementById('bf_guestEnabled')?.checked ?? false),
+                ...(onlineEnabled !== onlineCheckbox.defaultChecked ? { pathogenOnlineEnabled: onlineEnabled } : {}),
                 ...(state.logoStyleDirty ? { logoStyle: state.logoStyle || null } : {}),
             })
         });
         const json = await resp.json();
         if (!resp.ok) throw new Error(json.error || '保存失败');
+        if (state.currentSchoolCode === schoolCode) onlineCheckbox.defaultChecked = json.data.pathogen_online_enabled === true;
         // 状态单独更新（P1-2: 与创建表单二次 PUT 相同的错误反馈模式——
         // PATCH 失败同样需检查 resp.ok，避免「信息已保存但状态未变更」被静默吞掉）
         const newStatus = document.getElementById('bf_status').value;

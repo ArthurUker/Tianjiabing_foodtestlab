@@ -16,6 +16,7 @@ import { calculatePathogenRisk, isPositiveResult } from '../utils/pathogenRisk.j
 import { auditService } from '../services/AuditService.js';
 import { permissionService } from '../services/PermissionService.js';
 import { getLocalDateStr } from '../utils/dateUtil.js';
+import { initPathogenOnline } from './PathogenOnline.js';
 
 const storage = new StorageService('pathogen');
 
@@ -116,6 +117,8 @@ export function initPathogen() {
         return; // 访客无权访问，直接返回
     }
     
+    initPathogenOnline({ signal: _signal, onCompleted: loadServerPage });
+
     const btnImport = document.getElementById('btnImportPathogen');
     const fileInput = document.getElementById('pathogenFileInput');
     

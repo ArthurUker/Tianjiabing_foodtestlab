@@ -137,6 +137,7 @@ const SAMPLE_TYPE_RULES = [
 ]
 /** 兜底值 */
 export const SAMPLE_TYPE_FALLBACK = '其他样本'
+export const PATHOGEN_SAMPLE_TYPES = [...new Set(SAMPLE_TYPE_RULES.map(([, label]) => label)), SAMPLE_TYPE_FALLBACK]
 
 export function classifySampleType(text) {
   const s = String(text || '')

@@ -215,7 +215,7 @@ export function createSchoolRoutes({ prisma, authenticateUser, clearGuestVisible
     router.get('/api/admin/schools', authenticateUser, requirePlatformSuperAdmin, async (req, res) => {
         try {
             const rows = await prisma.school.findMany({
-                select: { code: true, name: true, short_name: true, theme_color: true, logo_url: true, status: true, created_at: true },
+                select: { code: true, name: true, short_name: true, theme_color: true, logo_url: true, status: true, created_at: true, pathogen_online_enabled: true },
                 orderBy: { created_at: 'desc' }
             })
             res.json({ success: true, data: rows })
@@ -271,7 +271,10 @@ export function createSchoolRoutes({ prisma, authenticateUser, clearGuestVisible
     router.put('/api/admin/schools/:code', authenticateUser, requirePlatformSuperAdmin, async (req, res) => {
         try {
             const { code } = req.params
-            const { name, shortName, themeColor, logoUrl, logoStyle, systemTitle, canteens, guestEnabled } = req.body || {}
+            const { name, shortName, themeColor, logoUrl, logoStyle, systemTitle, canteens, guestEnabled, pathogenOnlineEnabled } = req.body || {}
+            if (pathogenOnlineEnabled !== undefined && typeof pathogenOnlineEnabled !== 'boolean') {
+                return res.status(400).json({ error: '联机检测开关必须为布尔值' })
+            }
             // RK8/DS-12: 主题色/Logo 服务器端校验
             if (themeColor != null && !HEX_COLOR_RE.test(themeColor)) {
                 return res.status(400).json({ error: '主题色必须为 #RRGGBB 格式' })
@@ -297,7 +300,7 @@ export function createSchoolRoutes({ prisma, authenticateUser, clearGuestVisible
             }
             const exists = await prisma.school.findUnique({
                 where: { code },
-                select: { code: true }
+                select: { code: true, pathogen_online_enabled: true }
             })
             if (!exists) return res.status(404).json({ error: '学校不存在' })
             // COALESCE 语义等价：仅当字段显式传入（非 undefined/null）时更新，否则保持原值
@@ -306,7 +309,12 @@ export function createSchoolRoutes({ prisma, authenticateUser, clearGuestVisible
             if (shortName != null) updateData.short_name = shortName
             if (themeColor != null) updateData.theme_color = themeColor
             if (logoUrl != null) updateData.logo_url = logoUrl
-            const schoolSelect = { code: true, name: true, short_name: true, theme_color: true, logo_url: true, status: true }
+            const onlineChanged = pathogenOnlineEnabled !== undefined && pathogenOnlineEnabled !== exists.pathogen_online_enabled
+            if (pathogenOnlineEnabled !== undefined) updateData.pathogen_online_enabled = pathogenOnlineEnabled
+            const schoolSelect = {
+                code: true, name: true, short_name: true, theme_color: true, logo_url: true, status: true,
+                pathogen_online_enabled: true
+            }
             let updated
             if (Object.keys(updateData).length > 0) {
                 updated = await prisma.school.update({
@@ -323,6 +331,21 @@ export function createSchoolRoutes({ prisma, authenticateUser, clearGuestVisible
                     where: { code },
                     select: schoolSelect
                 })
+            }
+            if (onlineChanged) {
+                try {
+                    await writeAdminOpsLog(prisma, {
+                        action: 'update_pathogen_online_visibility',
+                        actor: {
+                            userId: req.user?.userId, username: req.user?.username,
+                            role: req.user?.role, schoolCode: req.user?.schoolCode, ip: req.ip
+                        },
+                        targetSchoolCode: code,
+                        details: { enabled: updated.pathogen_online_enabled }
+                    })
+                } catch (auditErr) {
+                    console.error('联机检测开关审计写入失败:', auditErr.message)
+                }
             }
             // 校徽排版（logoStyle）与顶部状态栏标题（systemTitle）随基本信息一并保存：
             // 合并写入 SchoolCustomization.theme_config（logo_style / systemTitle），不影响其它定制。

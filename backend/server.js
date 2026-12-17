@@ -39,6 +39,7 @@ import { createAdminOpenApiRoutes } from './routes/adminOpenApiRoutes.js'
 import { createAdminGuideRoutes } from './routes/adminGuideRoutes.js'
 import { createAdminFriendlyLinkRoutes } from './routes/adminFriendlyLinkRoutes.js'
 import { createPublicFriendlyLinkRoutes } from './routes/publicFriendlyLinkRoutes.js'
+import { createPathogenOnlineRoutes } from './routes/pathogenOnlineRoutes.js'
 import { createPathogenDeviceUploadRoutes, createAdminPathogenDeviceRoutes } from './routes/pathogenDeviceRoutes.js'
 import { disconnectAllTenantClients } from './lib/tenantClient.js'
 import { syncAllTenantSchemas } from './lib/tenantSync.js'
@@ -195,6 +196,7 @@ app.use('/api/feedback', express.json({ limit: process.env.BODY_LIMIT_FEEDBACK |
 // 病原体设备上报（VirusHunter2.0B）：单次报告含荧光数组，2MB 上限先于全局放行，
 // 超限由本路径级解析器以 413 拒绝（厂商文档：失败需返回可读原因，设备退避重试）
 app.use('/api/open/pathogen-device', express.json({ limit: '2mb' }))
+app.use(['/api/pathogen-online', '/api/open/pathogen-online'], express.json({ limit: '32kb' }))
 // Compact recognition metadata only. Original photographs use a separate raw
 // binary parser on the authenticated endpoint, never base64 JSON.
 app.use('/api/colloidal', express.json({ limit: '32kb' }))
@@ -510,6 +512,10 @@ app.use('/api/open/pathogen-device', (err, req, res, next) => {
     }
     next(err)
 })
+
+const pathogenOnline = createPathogenOnlineRoutes({ prisma, authenticateUser, requireEditorOrAbove })
+app.use('/api/pathogen-online', pathogenOnline.dashboard)
+app.use('/api/open/pathogen-online', pathogenOnline.station)
 
 // ====== Test Result Routes（临时测试工具：测试结果上报，任意登录用户）======
 const testResultRoutes = createTestResultRoutes(userManager, prisma)

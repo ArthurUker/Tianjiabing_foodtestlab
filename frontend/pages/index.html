@@ -689,7 +689,75 @@
             <!-- 6. 病原体检测 (Pathogen) - 设备自动采集（2026-10-14）-->
             <div id="pathogen-test" class="content-section hidden">
                 <div class="glass p-6">
-                    <h2 class="text-2xl font-bold mb-4 border-b pb-2" data-title-key="section_pathogen">食源性细菌/病毒检测</h2>
+                    <div class="flex flex-wrap items-center justify-between gap-3 mb-4 border-b pb-2">
+                        <h2 class="text-2xl font-bold" data-title-key="section_pathogen">食源性细菌/病毒检测</h2>
+                        <button id="openPathogenOnline" type="button" hidden class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">
+                            <i class="fas fa-plug mr-2" aria-hidden="true"></i>联机检测
+                        </button>
+                    </div>
+                    <dialog id="pathogenOnlineDialog" aria-labelledby="pathogenOnlineTitle" class="m-auto w-full max-w-3xl max-h-[90vh] overflow-auto rounded-lg p-0 shadow-lg">
+                        <header class="flex items-center justify-between gap-3 border-b p-4">
+                            <h3 id="pathogenOnlineTitle" class="text-lg font-bold">联机检测</h3>
+                            <button type="button" data-online="close" class="border rounded px-3 py-1">关闭</button>
+                        </header>
+                        <div class="p-4 space-y-4">
+                            <div class="rounded border bg-gray-50 p-3 space-y-2">
+                                <div class="flex flex-wrap items-end gap-3">
+                                    <label class="text-sm flex-1">检测设备
+                                        <select data-online="devices" class="block w-full rounded border p-2 bg-white" aria-label="检测设备"></select>
+                                    </label>
+                                    <button data-online="retry" type="button" class="rounded border px-3 py-2 bg-white text-sm">刷新状态</button>
+                                </div>
+                                <p data-online="connection" class="text-sm font-medium" role="status">正在读取设备状态…</p>
+                                <p data-online="last-seen" class="text-xs text-gray-600"></p>
+                            </div>
+                            <form data-online="form" class="space-y-4">
+                                <section data-online="run" hidden class="rounded border border-blue-200 bg-blue-50 p-3 space-y-2">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <p data-online="run-status" class="font-semibold text-blue-800" role="status"></p>
+                                        <span data-online="percent" class="text-sm font-semibold text-blue-800"></span>
+                                    </div>
+                                    <p data-online="run-context" class="text-sm"></p>
+                                    <progress data-online="progress" aria-label="检测进度" class="block w-full" max="100"></progress>
+                                    <p data-online="timing" class="text-sm"></p>
+                                    <p data-online="result" class="text-sm"></p>
+                                    <button data-online="stop" type="button" class="rounded border border-red-300 px-4 py-2 text-red-700 disabled:opacity-50" hidden>中止</button>
+                                </section>
+                                <fieldset data-online="inputs" class="grid gap-3 sm:grid-cols-2">
+                                    <label class="text-sm">食堂／点位
+                                        <select name="canteen" required class="block w-full rounded border p-2 bg-white"></select>
+                                    </label>
+                                    <label class="text-sm">样本编号
+                                        <input name="sampleId" maxlength="64" required class="block w-full rounded border p-2">
+                                    </label>
+                                    <label class="text-sm">样本描述
+                                        <input name="sampleInfo" maxlength="150" required class="block w-full rounded border p-2">
+                                    </label>
+                                    <label class="text-sm">样本类型
+                                        <select name="sampleType" required class="block w-full rounded border p-2 bg-white"></select>
+                                    </label>
+                                    <label class="text-sm">检测员
+                                        <input name="inspector" maxlength="60" required class="block w-full rounded border p-2">
+                                    </label>
+                                    <label class="text-sm">芯片编号
+                                        <input name="chipNumber" maxlength="64" required class="block w-full rounded border p-2">
+                                    </label>
+                                    <fieldset class="sm:col-span-2 rounded border p-3">
+                                        <legend class="px-1 text-sm font-medium">检测项目</legend>
+                                        <p data-online="panel" class="text-sm text-gray-600">等待读取芯片型号</p>
+                                        <div data-online="projects" class="grid gap-2 sm:grid-cols-2 mt-2"></div>
+                                    </fieldset>
+                                    <label class="text-sm sm:col-span-2">备注
+                                        <textarea name="remarks" rows="2" maxlength="200" class="block w-full rounded border p-2"></textarea>
+                                    </label>
+                                </fieldset>
+                                <p data-online="message" class="text-sm text-red-700" role="status"></p>
+                                <div class="flex flex-wrap gap-3">
+                                    <button data-online="start" type="submit" class="rounded px-4 py-2 bg-blue-600 text-white disabled:opacity-50" disabled>开始检测</button>
+                                </div>
+                            </form>
+                        </div>
+                    </dialog>
                     <div class="bg-blue-50 border border-blue-200 p-4 rounded mb-4 text-sm text-blue-800">
                         <p>已接入检测设备（VirusHunter2.0B）自动采集的学校，设备检测结果将自动进入下方列表（来源标记为「设备」），无需手动操作。</p>
                         <p id="pathogenManualTip" class="mt-1">同时支持手动导入 Word 文档(.docx)格式的病原体检测数据报告。</p>

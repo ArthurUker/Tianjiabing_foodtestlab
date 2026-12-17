@@ -47,7 +47,9 @@ import {
   buildDeviceRound,
   toBusinessDateStr,
 } from '../lib/pathogenDevice.js'
+import { isWriteBarrierActive } from '../lib/tenantWriteBarrier.js'
 import { ipAllowed, normalizeIp } from '../lib/openApiKeys.js'
+import { auditEvent, authorizeOnlineResult, runIdFromDetectionNumber } from '../lib/pathogenOnline.js'
 
 const TAG = '[pathogenDeviceRoutes]'
 
@@ -133,6 +135,14 @@ const OPS_ACTION = {
 function reply(res, status, code, message, data = null) {
   // 供访问日志读取「本次请求的结论码」（res.locals 是 Express 内置）
   res.locals.pdOutcome = code
+  const commit = status === 200 && code === 0 && res.locals.commitOnlineReceipt
+  if (commit) {
+    delete res.locals.commitOnlineReceipt
+    return commit(data).then(
+      () => reply(res, status, code, message, data),
+      () => reply(res, 503, 'ONLINE_RECEIPT_PENDING', '结果回执暂未确认，请重传原报文'),
+    )
+  }
   // 失败报文留证（2026-11-03）：厂商说"我传了"、系统说"没收到/被拒"时靠它对齐原始报文。
   // 异步归档、绝不阻塞响应；归档失败只告警，不影响返回。
   if (status >= 400) {
@@ -258,7 +268,7 @@ const BUILTIN_DEFAULT_CANTEENS = ['一食堂', '二食堂', '三食堂']
  * ⚠️ 任一级为**空数组**都要继续下探：历史实现用 `??` 会被空数组短路，导致设备链路永远取不到食堂
  *   （真实学校 tjb/zhsy/zhyz 实测均为「canteens=[] 且 field_options 为空」）。
  */
-async function loadSchoolCanteens(prisma, schoolCode) {
+export async function loadSchoolCanteens(prisma, schoolCode) {
   const pick = (v) => (Array.isArray(v) ? v.map(String).map((s) => s.trim()).filter(Boolean) : [])
   try {
     const customization = await prisma.schoolCustomization.findUnique({ where: { school_code: schoolCode } })
@@ -463,7 +473,7 @@ export function createPathogenDeviceUploadRoutes({ prisma, tenantClientFactory }
         errors: validation.errors || [validation.message],
       })
     }
-    const payload = validation.data
+    let payload = validation.data
     res.locals.pdDeviceNo = payload.deviceNo
 
     // ── ④ 设备定位与一致性（绑定台账口径：按**报文检测时间**匹配 [valid_from, valid_to)）──
@@ -558,6 +568,41 @@ export function createPathogenDeviceUploadRoutes({ prisma, tenantClientFactory }
       return reply(res, 403, 'SCHOOL_DISABLED', '设备归属学校已停用，请联系平台管理员')
     }
 
+    const onlineRunId = runIdFromDetectionNumber(payload.detectionNumber)
+    let onlineRun = null
+    if (onlineRunId !== null) {
+      if (isWriteBarrierActive(device.school_code)) return reply(res, 503, 'TENANT_WRITE_BARRIER', '学校正在恢复数据，请稍后重传')
+      try {
+        const result = await authorizeOnlineResult(prisma, onlineRunId, device, authMode, payload, req.body)
+        if (!result.run) return reply(res, result.status, result.code, result.message)
+        onlineRun = result.run
+        if (onlineRun.status === 'completed') return reply(res, 200, 0, 'success', { ...onlineRun.receipt, duplicated: true })
+        const runWhere = { id: onlineRun.id, result_digest: onlineRun.result_digest }
+        res.locals.commitOnlineReceipt = async (receipt) => {
+          const completed = await prisma.pathogenOnlineRun.updateMany({
+            where: { ...runWhere, status: 'awaiting_result' },
+            data: {
+              status: 'completed', receipt,
+              audit: [...onlineRun.audit, auditEvent('completed', device.device_no, { reportId: receipt.reportId })],
+              version: { increment: 1 },
+            },
+          })
+          if (completed.count) return
+          const current = await prisma.pathogenOnlineRun.findFirst({ where: { ...runWhere, status: 'completed' } })
+          if (current?.receipt?.reportId !== receipt.reportId) throw new Error('online receipt conflict')
+        }
+        payload = {
+          ...payload,
+          detectionNumber: onlineRun.parameters.sampleId,
+          peopleStr: onlineRun.parameters.inspector,
+          sampleStr: onlineRun.parameters.sampleInfo,
+        }
+      } catch (e) {
+        console.error(`${TAG} 联机结果校验失败:`, e.code || e.name)
+        return reply(res, 503, 'ONLINE_RUN_UNAVAILABLE', '联机任务暂时无法核实，请重传原报文')
+      }
+    }
+
     // ── ⑦ 记录负载构建（食堂识别 + 风险计算） ──
     let canteens
     try {
@@ -571,6 +616,7 @@ export function createPathogenDeviceUploadRoutes({ prisma, tenantClientFactory }
       deviceNo: device.device_no,
       canteens,
       defaultCanteen: device.default_canteen || null,
+      onlineParameters: onlineRun?.parameters,
     })
     if (!built.ok) {
       logDenied(ip, built.code, { path, deviceNo: device.device_no, schoolCode: device.school_code })
@@ -711,6 +757,11 @@ export function createPathogenDeviceUploadRoutes({ prisma, tenantClientFactory }
           roundNo,
           uploadedAt: Date.now(),
           parentInspector: current.sample_info?.inspector || null,
+        })
+        if (onlineRun) Object.assign(round, {
+          onlineRunId: onlineRun.id,
+          sampleType: onlineRun.parameters.sampleType,
+          remarks: onlineRun.parameters.remarks,
         })
         // 本轮原始报文归档路径（2026-11-03）
         if (recheckArchive.ok) {
@@ -901,6 +952,11 @@ export function createPathogenDeviceUploadRoutes({ prisma, tenantClientFactory }
           result_data: {
             ...(writeData.data.result_data || {}),
             reviewFlags: writeFlags.slice(0, 20),
+            ...(onlineRun ? {
+              onlineRunId: onlineRun.id,
+              sampleType: onlineRun.parameters.sampleType,
+              remarks: onlineRun.parameters.remarks,
+            } : {}),
             rawPayloadArchive: payloadArchive.ok
               ? { path: payloadArchive.path, bytes: payloadArchive.bytes, gzBytes: payloadArchive.gzBytes, sha256: payloadArchive.sha256, at: payloadArchive.at }
               : { ok: false, reason: payloadArchive.reason || 'unknown' },

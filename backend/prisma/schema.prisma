@@ -667,6 +667,8 @@ model School {
   // OpenApiGrant.school_generation 必须等于当前 generation 才放行（同 code 重建不继承旧授权）。
   generation    Int      @default(1)
 
+  pathogen_online_enabled Boolean @default(false)
+
   customization SchoolCustomization? @relation("SchoolCustomization")
 
   @@unique([short_name])
@@ -734,4 +736,31 @@ model DetectionCalendar {
   updated_at  DateTime @updatedAt
 
   @@unique([school_code, test_type, day_of_week])
+}
+
+// Online detection is coordinated in public. Reports still go to the device's school schema.
+model PathogenOnlineStation {
+  binding_id   String   @id
+  last_seen_at DateTime
+  snapshot     Json
+  draft        Json?
+  wake_request String?
+}
+
+model PathogenOnlineRun {
+  id            String   @id
+  binding_id    String
+  school_code   String
+  device_no     String
+  requested_by  String
+  status        String
+  parameters    Json
+  progress      Json?
+  audit         Json
+  version       Int      @default(0)
+  result_digest String?
+  receipt       Json?
+  created_at    DateTime @default(now())
+
+  @@index([binding_id, created_at])
 }

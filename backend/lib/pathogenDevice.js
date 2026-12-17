@@ -324,8 +324,8 @@ export function matchSchoolCanteen(text, schoolCanteens) {
  *          ok=false 仅 CANTEAN_UNRESOLVED / CANTEEN_UNRESOLVED（食堂无法识别且无默认食堂；
  *          绝不写「未知」污染看板分组）。
  */
-export function buildPathogenRecordPayload({ payload, deviceNo, canteens, defaultCanteen }) {
-  const matchedCanteen = matchSchoolCanteen(payload.sampleStr, canteens)
+export function buildPathogenRecordPayload({ payload, deviceNo, canteens, defaultCanteen, onlineParameters = null }) {
+  const matchedCanteen = onlineParameters?.canteen || matchSchoolCanteen(payload.sampleStr, canteens)
   const explicitCanteen = extractExplicitCanteenToken(payload.sampleStr)
   // ⚠️ 2026-10-28 按现场反馈改为**先入库 + 人工复核**（不再 422 拒绝）：
   //   报文显式点名了食堂但不在该校列表时，**保留原文食堂名入库**（不静默改成默认食堂），
@@ -380,7 +380,7 @@ export function buildPathogenRecordPayload({ payload, deviceNo, canteens, defaul
       inspector: payload.peopleStr,
       // ── 业务字段（result_data）──
       sampleId: payload.detectionNumber,
-      sampleType: classifySampleType(payload.sampleStr),
+      sampleType: onlineParameters?.sampleType || classifySampleType(payload.sampleStr),
       sampleInfo: payload.sampleStr,
       positiveItems: risk.positiveItemsDisplay,
       positiveDetails: risk.positiveDetails,
