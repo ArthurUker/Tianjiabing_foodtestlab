@@ -120,17 +120,72 @@ function idleTilesHtml(projects) {
         </div>`).join('');
 }
 
-function resultTilesHtml(raw) {
+/** 从结果 rawDetection 归一点位：{ channel, name, positive, ct, internal } */
+function pointsFromRaw(raw) {
     const parms = raw?.parms && typeof raw.parms === 'object' ? raw.parms : {};
     const resultList = raw?.resultList || {};
     const ctList = raw?.ctList || {};
-    const keys = Object.keys(parms).filter((key) => parms[key] && parms[key] !== '-' && parms[key] !== '—');
-    if (!keys.length) return '';
-    return keys.map((key, index) => {
-        const name = String(parms[key]);
-        const positive = resultList[key] === true;
-        const internal = INTERNAL_CONTROL_RE.test(name);
-        const ctRaw = ctList[key];
+    return Object.keys(parms)
+        .filter((key) => parms[key] && parms[key] !== '-' && parms[key] !== '—')
+        .map((key) => ({
+            channel: key,
+            name: String(parms[key]),
+            positive: resultList[key] === true,
+            ct: ctList[key],
+            internal: INTERNAL_CONTROL_RE.test(String(parms[key])),
+        }));
+}
+
+/** 复测轮次（同档案新芯片）仅有判读项 allTestItems，无原始荧光曲线 */
+function pointsFromRound(round) {
+    return (Array.isArray(round?.allTestItems) ? round.allTestItems : [])
+        .filter((item) => item && item.pathogen && item.pathogen !== '-' && item.pathogen !== '—')
+        .map((item) => ({
+            channel: item.channel || '',
+            name: String(item.pathogen),
+            positive: /阳性/.test(String(item.result || '')),
+            ct: item.ct ?? '-',
+            internal: item.isInternalControl === true || INTERNAL_CONTROL_RE.test(String(item.pathogen)),
+        }));
+}
+
+/** 当前任务回执对应的结果视图：初检读记录 rawDetection；第 N 次复测读 recheckReports 对应轮次 */
+function resolveResultView(detail, run) {
+    const roundNo = Number(run?.receipt?.round) || 1;
+    if (roundNo > 1) {
+        const rounds = Array.isArray(detail?.recheckReports) ? detail.recheckReports : [];
+        const round = rounds.find((item) => item && Number(item.roundNo) === roundNo);
+        if (round) {
+            return {
+                roundNo,
+                raw: round.rawDetection || null,
+                points: pointsFromRound(round),
+                riskLevel: round.riskLevel || '',
+                positiveItems: round.positiveItems || '无',
+                internalControlStatus: detail.internalControlStatus || '',
+                reportFile: round.reportFile || detail.reportFile || '',
+                roundLabel: round.roundLabel || `第 ${roundNo} 次检测（复测）`,
+            };
+        }
+    }
+    const raw = detail?.rawDetection || detail?.raw_detection || null;
+    return {
+        roundNo,
+        raw,
+        points: pointsFromRaw(raw),
+        riskLevel: detail?.riskLevel || '',
+        positiveItems: detail?.positiveItems || '无',
+        internalControlStatus: detail?.internalControlStatus || '',
+        reportFile: detail?.reportFile || '',
+        roundLabel: '',
+    };
+}
+
+function resultTilesHtml(points) {
+    if (!Array.isArray(points) || !points.length) return '';
+    return points.map((point, index) => {
+        const { channel, name, positive, internal } = point;
+        const ctRaw = point.ct;
         const ct = ctRaw === undefined || ctRaw === null || ctRaw === '' || ctRaw === '-' ? '—' : String(ctRaw);
         const tone = internal
             ? { box: 'border-purple-200 bg-purple-50', state: 'text-purple-700', ct: 'text-purple-700' }
@@ -142,7 +197,7 @@ function resultTilesHtml(raw) {
         <div class="rounded border ${tone.box} p-3">
             <div class="flex items-center justify-between text-xs text-gray-500">
                 <span>点位 ${index + 1}</span>
-                <span class="font-mono">${escapeHtml(key)}</span>
+                <span class="font-mono">${escapeHtml(channel)}</span>
             </div>
             <div class="text-sm font-medium text-gray-800 mt-1" style="word-break:break-word">${escapeHtml(name)}</div>
             <div class="mt-2 flex items-center justify-between text-xs">
@@ -341,10 +396,11 @@ export function initPathogenOnline({ signal, onCompleted }) {
         }
     }
 
-    /** 读取联机结果对应的检测记录（同一条 TestRecord），取 rawDetection 点位/Ct/荧光曲线 */
-    async function ensureResultDetail(reportId) {
-        if (!reportId || resultDetailFor === reportId || resultLoading || resultAttemptedFor === reportId) return;
-        resultAttemptedFor = reportId;
+    /** 读取联机结果对应的检测记录（同一条 TestRecord），取 rawDetection / 复测轮次 点位/Ct/荧光曲线 */
+    async function ensureResultDetail(cacheKey) {
+        if (!cacheKey || resultDetailFor === cacheKey || resultLoading || resultAttemptedFor === cacheKey) return;
+        const reportId = String(cacheKey).split('#')[0];
+        resultAttemptedFor = cacheKey;
         resultLoading = true;
         resultError = '';
         try {
@@ -361,7 +417,7 @@ export function initPathogenOnline({ signal, onCompleted }) {
             const record = rows.find((row) => row && row.record_code === reportId);
             if (!record) throw new Error('结果记录未找到（可能已被删除）');
             resultDetail = record;
-            resultDetailFor = reportId;
+            resultDetailFor = cacheKey;
         } catch (error) {
             resultError = error.message || '读取检测结果失败';
         } finally {
@@ -370,34 +426,36 @@ export function initPathogenOnline({ signal, onCompleted }) {
         }
     }
 
-    function renderResultSummary(detail) {
+    function renderResultSummary(view) {
         const summary = el('resultSummary');
-        if (!detail) {
+        if (!view) {
             summary.hidden = true;
             summary.innerHTML = '';
             return;
         }
-        const risk = detail.riskLevel || '';
+        const risk = view.riskLevel || '';
         const riskCls = RISK_STYLE[risk] || 'bg-gray-100 border-gray-200 text-gray-600';
-        const positive = detail.positiveItems || '无';
+        const positive = view.positiveItems || '无';
         const hasPositive = positive && positive !== '无';
-        const internal = detail.internalControlStatus || '';
+        const internal = view.internalControlStatus || '';
         const positiveCls = hasPositive
             ? 'bg-red-50 border-red-200 text-red-700'
             : 'bg-green-50 border-green-200 text-green-700';
         summary.hidden = false;
         summary.innerHTML = `
+            ${view.roundNo > 1 ? `<span class="px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700">${escapeHtml(view.roundLabel || `第 ${view.roundNo} 次检测（复测）`)}</span>` : ''}
             <span class="px-2 py-1 rounded border ${riskCls}">风险分级：${escapeHtml(risk || '—')}</span>
             <span class="px-2 py-1 rounded border ${positiveCls}">阳性项：${escapeHtml(positive)}</span>
             ${internal ? `<span class="px-2 py-1 rounded border border-purple-200 bg-purple-50 text-purple-700">${escapeHtml(internal)}</span>` : ''}
-            ${detail.reportFile ? `<span class="px-2 py-1 rounded border border-gray-200 bg-gray-100 text-gray-600">报文：${escapeHtml(String(detail.reportFile))}</span>` : ''}`;
+            ${view.reportFile ? `<span class="px-2 py-1 rounded border border-gray-200 bg-gray-100 text-gray-600">报文：${escapeHtml(String(view.reportFile))}</span>` : ''}
+            ${view.roundNo > 1 && !view.raw ? '<span class="px-2 py-1 rounded border border-gray-200 bg-gray-100 text-gray-600">复测轮次仅保存判读 Ct，无原始荧光曲线</span>' : ''}`;
     }
 
-    function renderCurves(detail) {
+    function renderCurves(view) {
         const curves = el('curves');
         const grid = el('curveGrid');
-        const raw = detail?.rawDetection || detail?.raw_detection;
-        if (!detail || !raw || !raw.optimizationDataLists) {
+        const raw = view?.raw;
+        if (!view || !raw || !raw.optimizationDataLists) {
             curves.hidden = true;
             grid.innerHTML = '';
             return;
@@ -425,14 +483,16 @@ export function initPathogenOnline({ signal, onCompleted }) {
 
         if (run && run.status === 'completed' && run.receipt?.reportId) {
             const reportId = run.receipt.reportId;
-            ensureResultDetail(reportId);
-            if (resultDetailFor === reportId && resultDetail) {
-                const raw = resultDetail.rawDetection || resultDetail.raw_detection;
-                const tiles = resultTilesHtml(raw);
+            const roundNo = Number(run.receipt.round) || 1;
+            const cacheKey = `${reportId}#${roundNo}`;
+            ensureResultDetail(cacheKey);
+            if (resultDetailFor === cacheKey && resultDetail) {
+                const view = resolveResultView(resultDetail, run);
+                const tiles = resultTilesHtml(view.points);
                 chipmap.innerHTML = tiles || '<div class="text-sm text-gray-500 py-4 text-center" style="grid-column:1 / -1">该结果未包含芯片点位数据</div>';
-                hint.textContent = `检测完成 · 报告 ${reportId}`;
-                renderResultSummary(resultDetail);
-                renderCurves(resultDetail);
+                hint.textContent = `检测完成${view.roundLabel ? ` · ${view.roundLabel}` : ''} · 报告 ${reportId}`;
+                renderResultSummary(view);
+                renderCurves(view);
                 return;
             }
             renderResultSummary(null);
