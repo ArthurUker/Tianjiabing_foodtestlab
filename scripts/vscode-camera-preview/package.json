@@ -1,0 +1,19 @@
+{
+  "name": "local-camera-preview",
+  "displayName": "Local Camera Preview",
+  "description": "Preview and adjust a local macOS camera in a VS Code editor.",
+  "version": "0.1.1",
+  "publisher": "foodtestlab",
+  "private": true,
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "activationEvents": ["onUri"],
+  "main": "./extension.js",
+  "files": ["extension.js", "media/", "README.md"],
+  "contributes": {
+    "commands": [
+      { "command": "localCameraPreview.open", "title": "摄像头预览：打开（Camera Preview）" }
+    ]
+  }
+}

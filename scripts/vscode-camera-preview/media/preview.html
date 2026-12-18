@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src {{cspSource}}; style-src {{cspSource}}; img-src blob:">
+    <link rel="stylesheet" href="{{style}}">
+    <script defer src="{{script}}"></script>
+    <title>摄像头预览</title>
+</head>
+<body>
+    <header>
+        <h1>摄像头预览</h1>
+        <div class="status" id="status" role="status" data-state="idle">正在查找设备…</div>
+    </header>
+    <main>
+        <section class="view" aria-label="实时画面">
+            <div class="stage" id="stage">
+                <canvas id="preview" aria-label="实时视频画面"></canvas>
+                <p id="empty">选择设备并开始预览</p>
+            </div>
+            <div class="metrics" aria-label="预览和中心取景指标">
+                <div><span>实际画面</span><output id="dimensions">—</output></div>
+                <div><span>实际预览帧率</span><output id="render-rate">—</output></div>
+                <div><span>中心高光</span><output id="highlights">—</output></div>
+                <div><span>中心暗部</span><output id="shadows">—</output></div>
+                <div><span>中心边缘强度</span><output id="detail">—</output></div>
+            </div>
+            <p class="hint">中心指标对应取景框。固定机位和光照时，边缘强度可用于比较调焦前后。</p>
+        </section>
+        <aside aria-label="设备和预览设置">
+            <section>
+                <h2>设备设置</h2>
+                <label for="device">摄像头</label>
+                <div class="row">
+                    <select id="device" disabled></select>
+                    <button id="refresh" type="button">刷新</button>
+                </div>
+                <label class="lens-label" for="lens-label">为当前镜头标记</label>
+                <select id="lens-label" disabled><option value="">未标记</option><option value="广角">广角</option><option value="常规角度">常规角度</option></select>
+                <div class="columns">
+                    <label>输入分辨率
+                        <select id="mode"><option value="1080p">1920 × 1080</option><option value="720p">1280 × 720</option></select>
+                    </label>
+                    <label>预览帧率
+                        <select id="rate"><option value="10">10 帧/秒</option><option value="15" selected>15 帧/秒</option><option value="24">24 帧/秒</option></select>
+                    </label>
+                </div>
+                <button id="capture" type="button" class="primary" disabled>开始预览</button>
+            </section>
+            <section>
+                <h2>画面设置</h2>
+                <label for="rotation">旋转预览</label>
+                <select id="rotation"><option value="0">0° 原始方向</option><option value="90">向右 90°</option><option value="180">180°</option><option value="270">向左 90°</option></select>
+                <label class="zoom-label" for="zoom">画面放大 <output id="zoom-value">1.0×</output></label>
+                <input type="range" id="zoom" min="1" max="3" step="0.1" value="1">
+                <label class="check"><input type="checkbox" id="mirror"> 左右镜像</label>
+                <label class="check"><input type="checkbox" id="guide" checked> 中心取景框</label>
+                <button id="reset" type="button">复位画面</button>
+            </section>
+        </aside>
+    </main>
+</body>
+</html>
