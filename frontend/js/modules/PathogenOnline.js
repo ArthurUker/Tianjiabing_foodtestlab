@@ -1,5 +1,6 @@
 import { authService } from '../services/AuthService.js';
 import { permissionService } from '../services/PermissionService.js';
+import { escapeHtml } from '../utils/schoolCustomization/shared.js';
 
 const CONNECTION = {
     unregistered: '等待现场联机服务接入',
@@ -24,9 +25,26 @@ const RUN = {
     failed: '检测未完成，请查看设备提示',
     expired: '开始指令已过期，请确认设备就绪后再开始',
 };
+const PROCESS_STATE = {
+    queued: '待开始',
+    starting: '启动中',
+    running: '检测中',
+    cancel_requested: '中止中',
+    reset_pending: '复位中',
+    awaiting_result: '结果回传中',
+};
 const ACTIVE = new Set(['queued', 'starting', 'running', 'cancel_requested', 'reset_pending', 'awaiting_result']);
 const STOPPABLE = new Set(['queued', 'starting', 'running']);
 const TARGET = 'pathogen-online-test';
+const RECORDS_API = '/api/test-records?test_type=pathogen&limit=50';
+const INTERNAL_CONTROL_RE = /内标|内参|内控|internal\s*control|(^|[^a-z])ic([^a-z]|$)/i;
+const RISK_STYLE = {
+    '高风险': 'bg-red-50 border-red-300 text-red-700',
+    '中风险': 'bg-orange-50 border-orange-200 text-orange-800',
+    '低风险': 'bg-amber-50 border-amber-200 text-amber-800',
+    '极低风险': 'bg-green-50 border-green-200 text-green-700',
+    '无风险': 'bg-blue-50 border-blue-200 text-blue-700',
+};
 
 async function request(path, method = 'GET', body) {
     const token = authService.getToken();
@@ -57,11 +75,146 @@ function updateOptions(select, items, emptyLabel) {
     else if (!select.name && items.length === 1) select.value = items[0][0];
 }
 
-function duration(seconds) {
-    if (seconds == null) return '待设备回报';
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor(seconds / 60) % 60;
-    return `${hours ? `${hours} 小时 ` : ''}${minutes} 分 ${seconds % 60} 秒`;
+function formatClock(seconds) {
+    if (seconds == null || !Number.isFinite(Number(seconds))) return '—';
+    const total = Math.max(0, Math.round(Number(seconds)));
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return `${String(minutes).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
+}
+
+/** 芯片点位卡片（运行前/运行中：靶标清单；完成后：点位的阳性/阴性与 Ct） */
+function normalizeProjects(list) {
+    return (Array.isArray(list) ? list : []).map((item, index) => {
+        if (item && typeof item === 'object') {
+            return { key: String(item.id || item.key || index + 1), name: String(item.name || item.id || '未命名靶标') };
+        }
+        return { key: String(item || index + 1), name: String(item || '未命名靶标') };
+    });
+}
+
+function processTilesHtml(projects, run) {
+    const stateText = PROCESS_STATE[run?.status] || '检测中';
+    return projects.map((project, index) => `
+        <div class="rounded border border-blue-200 bg-blue-50 p-3">
+            <div class="flex items-center justify-between text-xs text-gray-500">
+                <span>点位 ${index + 1}</span>
+                <span class="font-mono">${escapeHtml(project.key)}</span>
+            </div>
+            <div class="text-sm font-medium text-gray-800 mt-1" style="word-break:break-word">${escapeHtml(project.name)}</div>
+            <div class="text-xs text-blue-700 mt-2 flex items-center gap-1">
+                <i class="fas fa-circle-notch fa-spin text-xs" aria-hidden="true"></i>${escapeHtml(stateText)}
+            </div>
+        </div>`).join('');
+}
+
+function idleTilesHtml(projects) {
+    return projects.map((project, index) => `
+        <div class="rounded border border-gray-200 bg-gray-50 p-3">
+            <div class="flex items-center justify-between text-xs text-gray-500">
+                <span>点位 ${index + 1}</span>
+                <span class="font-mono">-</span>
+            </div>
+            <div class="text-sm font-medium text-gray-800 mt-1" style="word-break:break-word">${escapeHtml(project.name)}</div>
+            <div class="text-xs text-gray-500 mt-2">待检测</div>
+        </div>`).join('');
+}
+
+function resultTilesHtml(raw) {
+    const parms = raw?.parms && typeof raw.parms === 'object' ? raw.parms : {};
+    const resultList = raw?.resultList || {};
+    const ctList = raw?.ctList || {};
+    const keys = Object.keys(parms).filter((key) => parms[key] && parms[key] !== '-' && parms[key] !== '—');
+    if (!keys.length) return '';
+    return keys.map((key, index) => {
+        const name = String(parms[key]);
+        const positive = resultList[key] === true;
+        const internal = INTERNAL_CONTROL_RE.test(name);
+        const ctRaw = ctList[key];
+        const ct = ctRaw === undefined || ctRaw === null || ctRaw === '' || ctRaw === '-' ? '—' : String(ctRaw);
+        const tone = internal
+            ? { box: 'border-purple-200 bg-purple-50', state: 'text-purple-700', ct: 'text-purple-700' }
+            : positive
+                ? { box: 'border-red-300 bg-red-50', state: 'text-red-700', ct: 'text-red-700' }
+                : { box: 'border-gray-200 bg-white', state: 'text-gray-500', ct: 'text-gray-600' };
+        const stateText = internal ? `内参 · ${positive ? '阳性' : '阴性'}` : (positive ? '阳性' : '阴性');
+        return `
+        <div class="rounded border ${tone.box} p-3">
+            <div class="flex items-center justify-between text-xs text-gray-500">
+                <span>点位 ${index + 1}</span>
+                <span class="font-mono">${escapeHtml(key)}</span>
+            </div>
+            <div class="text-sm font-medium text-gray-800 mt-1" style="word-break:break-word">${escapeHtml(name)}</div>
+            <div class="mt-2 flex items-center justify-between text-xs">
+                <span class="${tone.state} font-medium">${stateText}</span>
+                <span class="${tone.ct} font-mono">Ct ${escapeHtml(ct)}</span>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+/** 单点位荧光曲线 SVG（Ct 用设备上报值画竖线标注） */
+function curveCardHtml(raw, key, index) {
+    const odl = raw?.optimizationDataLists?.[key];
+    if (!Array.isArray(odl) || odl.length < 2) return '';
+    const values = odl.map((value) => Number(value)).filter((value) => Number.isFinite(value));
+    if (values.length < 2) return '';
+    const name = raw?.parms?.[key] ? String(raw.parms[key]) : '未使用通道';
+    const positive = raw?.resultList?.[key] === true;
+    const internal = INTERNAL_CONTROL_RE.test(name);
+    const ctRaw = raw?.ctList?.[key];
+    const ctValue = ctRaw === undefined || ctRaw === null || ctRaw === '-' ? NaN : Number.parseFloat(ctRaw);
+    const hasCt = Number.isFinite(ctValue) && ctValue > 0;
+    const tone = internal
+        ? { card: 'border-purple-200 bg-purple-50', text: 'text-purple-700', stroke: '#7c3aed' }
+        : positive
+            ? { card: 'border-red-200 bg-red-50', text: 'text-red-700', stroke: '#dc2626' }
+            : { card: 'border-gray-200 bg-white', text: 'text-gray-600', stroke: '#2563eb' };
+
+    const W = 240;
+    const H = 110;
+    const PL = 26;
+    const PR = 8;
+    const PT = 8;
+    const PB = 16;
+    const plotW = W - PL - PR;
+    const plotH = H - PT - PB;
+    let minV = Math.min(...values);
+    let maxV = Math.max(...values);
+    if (minV === maxV) { minV -= 0.5; maxV += 0.5; }
+    const x = (i) => PL + (i / (values.length - 1)) * plotW;
+    const y = (v) => PT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+    const points = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+
+    let ctLine = '';
+    if (hasCt) {
+        const clamped = Math.min(values.length, Math.max(1, ctValue));
+        const cx = x(clamped - 1);
+        ctLine = `
+                <line x1="${cx.toFixed(1)}" y1="${PT}" x2="${cx.toFixed(1)}" y2="${(PT + plotH).toFixed(1)}" stroke="#7c3aed" stroke-width="1" stroke-dasharray="3 2"></line>
+                <text x="${(cx + 2).toFixed(1)}" y="${(PT + 8).toFixed(1)}" font-size="8" fill="#7c3aed">Ct ${escapeHtml(String(ctRaw))}</text>`;
+    }
+    const stateText = internal ? `内参 · ${positive ? '阳性' : '阴性'}` : (positive ? '阳性' : '阴性');
+    const ctText = ctRaw !== undefined && ctRaw !== null && ctRaw !== '' && ctRaw !== '-' ? String(ctRaw) : '—';
+    return `
+        <div class="rounded border ${tone.card} p-2">
+            <div class="flex items-center justify-between gap-1 text-xs mb-1">
+                <span class="font-medium truncate ${tone.text}">点位 ${index + 1} · ${escapeHtml(name)}</span>
+                <span class="font-mono text-gray-500">${escapeHtml(key)}</span>
+            </div>
+            <svg viewBox="0 0 ${W} ${H}" class="w-full" style="height:110px" role="img" aria-label="${escapeHtml(name)} 荧光扩增曲线">
+                <rect x="${PL}" y="${PT}" width="${plotW}" height="${plotH}" fill="none" stroke="#e5e7eb" stroke-width="1"></rect>
+                <line x1="${PL}" y1="${(PT + plotH / 2).toFixed(1)}" x2="${(PL + plotW).toFixed(1)}" y2="${(PT + plotH / 2).toFixed(1)}" stroke="#f1f5f9" stroke-width="1"></line>
+                <polyline fill="none" stroke="${tone.stroke}" stroke-width="${positive ? 1.8 : 1.3}" stroke-linejoin="round" stroke-linecap="round" points="${points}"></polyline>${ctLine}
+                <text x="${PL}" y="${H - 4}" font-size="7" fill="#9ca3af">循环 1</text>
+                <text x="${(PL + plotW - 14).toFixed(1)}" y="${H - 4}" font-size="7" fill="#9ca3af">${values.length}</text>
+                <text x="2" y="${(PT + 7).toFixed(1)}" font-size="7" fill="#9ca3af">RFU</text>
+            </svg>
+            <div class="text-xs mt-1 flex items-center justify-between">
+                <span class="${tone.text} font-medium">${stateText}</span>
+                <span class="font-mono ${tone.text}">Ct ${escapeHtml(ctText)}</span>
+            </div>
+        </div>`;
 }
 
 export function initPathogenOnline({ signal, onCompleted }) {
@@ -84,11 +237,18 @@ export function initPathogenOnline({ signal, onCompleted }) {
     let submitting = false;
     let pending = null;
     let pollTimer;
+    let liveTimer;
     let draftTimer;
     let draftWrite = Promise.resolve();
     let catalog = '';
     let autoChip = '';
     const completed = new Set();
+    // 联机结果（同一条 TestRecord）图形化所需：点位靶标 / Ct / 荧光曲线
+    let resultDetail = null;
+    let resultDetailFor = '';
+    let resultAttemptedFor = '';
+    let resultLoading = false;
+    let resultError = '';
 
     // 菜单可见性 = 学校开关（school.pathogen_online_enabled）；关闭时撤回入口并退回看板
     function setAvailable(enabled) {
@@ -132,7 +292,27 @@ export function initPathogenOnline({ signal, onCompleted }) {
         }));
     }
 
-    function renderRun(run, connectionFresh) {
+    function liveTiming(run) {
+        const progress = run?.progress || null;
+        let elapsed = progress?.elapsedSeconds ?? null;
+        let remaining = progress?.remainingSeconds ?? null;
+        if (run?.status === 'running' && progress?.at) {
+            const drift = Math.max(0, Math.floor((Date.now() - Date.parse(progress.at)) / 1000));
+            if (elapsed != null) elapsed += drift;
+            if (remaining != null) remaining = Math.max(0, remaining - drift);
+        }
+        return { phase: progress?.phase || '', elapsed, remaining };
+    }
+
+    function renderTiming(run) {
+        const t = liveTiming(run);
+        el('phase').textContent = t.phase || (run?.status === 'running' ? '检测中' : '—');
+        el('elapsed').textContent = t.elapsed == null ? '—' : formatClock(t.elapsed);
+        if (t.remaining != null) el('remaining').textContent = formatClock(t.remaining);
+        else el('remaining').textContent = run?.status === 'running' ? '等待计算' : '—';
+    }
+
+    function renderRun(run) {
         el('run').hidden = !run;
         if (!run) return;
         const { parameters, progress, receipt } = run;
@@ -151,12 +331,7 @@ export function initPathogenOnline({ signal, onCompleted }) {
         if (percent != null) bar.value = percent;
         else bar.removeAttribute('value');
         el('percent').textContent = bar.hidden || percent == null ? '' : `${Math.round(percent)}%`;
-        const phase = connectionFresh ? progress?.phase : '';
-        const estimateFresh = connectionFresh && progress?.at && Date.now() - Date.parse(progress.at) < 12_000;
-        const elapsed = progress?.elapsedSeconds == null ? '' : `已运行 ${duration(progress.elapsedSeconds)}`;
-        const remaining = run.status === 'running'
-            ? `预计剩余 ${estimateFresh ? duration(progress?.remainingSeconds) : '等待读取最新进度'}` : '';
-        el('timing').textContent = [phase, elapsed, remaining].filter(Boolean).join(' · ');
+        renderTiming(run);
         el('result').textContent = receipt?.reportId
             ? `报告编号 ${receipt.reportId}${receipt.round ? ` · 第 ${receipt.round} 次检测` : ''}`
             : (progress?.message || '');
@@ -166,6 +341,138 @@ export function initPathogenOnline({ signal, onCompleted }) {
         }
     }
 
+    /** 读取联机结果对应的检测记录（同一条 TestRecord），取 rawDetection 点位/Ct/荧光曲线 */
+    async function ensureResultDetail(reportId) {
+        if (!reportId || resultDetailFor === reportId || resultLoading || resultAttemptedFor === reportId) return;
+        resultAttemptedFor = reportId;
+        resultLoading = true;
+        resultError = '';
+        try {
+            const token = authService.getToken();
+            if (!token) throw new Error('登录已过期，请重新登录');
+            const resp = await fetch(RECORDS_API, {
+                headers: { Authorization: `Bearer ${token}` },
+                cache: 'no-store',
+                signal: AbortSignal.timeout(8000),
+            });
+            const json = await resp.json().catch(() => null);
+            if (!resp.ok) throw new Error(json?.error || `读取检测结果失败（HTTP ${resp.status}）`);
+            const rows = Array.isArray(json?.data) ? json.data : (Array.isArray(json) ? json : []);
+            const record = rows.find((row) => row && row.record_code === reportId);
+            if (!record) throw new Error('结果记录未找到（可能已被删除）');
+            resultDetail = record;
+            resultDetailFor = reportId;
+        } catch (error) {
+            resultError = error.message || '读取检测结果失败';
+        } finally {
+            resultLoading = false;
+            if (visible() && !signal.aborted) render();
+        }
+    }
+
+    function renderResultSummary(detail) {
+        const summary = el('resultSummary');
+        if (!detail) {
+            summary.hidden = true;
+            summary.innerHTML = '';
+            return;
+        }
+        const risk = detail.riskLevel || '';
+        const riskCls = RISK_STYLE[risk] || 'bg-gray-100 border-gray-200 text-gray-600';
+        const positive = detail.positiveItems || '无';
+        const hasPositive = positive && positive !== '无';
+        const internal = detail.internalControlStatus || '';
+        const positiveCls = hasPositive
+            ? 'bg-red-50 border-red-200 text-red-700'
+            : 'bg-green-50 border-green-200 text-green-700';
+        summary.hidden = false;
+        summary.innerHTML = `
+            <span class="px-2 py-1 rounded border ${riskCls}">风险分级：${escapeHtml(risk || '—')}</span>
+            <span class="px-2 py-1 rounded border ${positiveCls}">阳性项：${escapeHtml(positive)}</span>
+            ${internal ? `<span class="px-2 py-1 rounded border border-purple-200 bg-purple-50 text-purple-700">${escapeHtml(internal)}</span>` : ''}
+            ${detail.reportFile ? `<span class="px-2 py-1 rounded border border-gray-200 bg-gray-100 text-gray-600">报文：${escapeHtml(String(detail.reportFile))}</span>` : ''}`;
+    }
+
+    function renderCurves(detail) {
+        const curves = el('curves');
+        const grid = el('curveGrid');
+        const raw = detail?.rawDetection || detail?.raw_detection;
+        if (!detail || !raw || !raw.optimizationDataLists) {
+            curves.hidden = true;
+            grid.innerHTML = '';
+            return;
+        }
+        const keys = Object.keys(raw.optimizationDataLists).filter((key) => Array.isArray(raw.optimizationDataLists[key]));
+        const ordered = Object.keys(raw.parms || {});
+        const list = (ordered.length ? ordered : keys).filter((key) => keys.includes(key));
+        const html = list.map((key, index) => curveCardHtml(raw, key, index)).filter(Boolean).join('');
+        if (!html) {
+            curves.hidden = true;
+            grid.innerHTML = '';
+            return;
+        }
+        curves.hidden = false;
+        grid.innerHTML = html;
+    }
+
+    function renderGraph() {
+        const device = active();
+        const station = device?.station;
+        const run = device?.run || null;
+        const chipmap = el('chipmap');
+        const hint = el('graph-hint');
+        const fresh = online && station && !['offline', 'unregistered'].includes(station.state);
+
+        if (run && run.status === 'completed' && run.receipt?.reportId) {
+            const reportId = run.receipt.reportId;
+            ensureResultDetail(reportId);
+            if (resultDetailFor === reportId && resultDetail) {
+                const raw = resultDetail.rawDetection || resultDetail.raw_detection;
+                const tiles = resultTilesHtml(raw);
+                chipmap.innerHTML = tiles || '<div class="text-sm text-gray-500 py-4 text-center" style="grid-column:1 / -1">该结果未包含芯片点位数据</div>';
+                hint.textContent = `检测完成 · 报告 ${reportId}`;
+                renderResultSummary(resultDetail);
+                renderCurves(resultDetail);
+                return;
+            }
+            renderResultSummary(null);
+            renderCurves(null);
+            if (resultError) {
+                chipmap.innerHTML = `<div class="text-sm text-red-700 py-4 text-center" style="grid-column:1 / -1">结果读取失败：${escapeHtml(resultError)}（点击「刷新状态」重试）</div>`;
+                hint.textContent = '检测完成，但结果图形加载失败';
+            } else {
+                chipmap.innerHTML = '<div class="text-sm text-gray-500 py-4 text-center" style="grid-column:1 / -1">检测完成，正在读取结果点位与曲线…</div>';
+                hint.textContent = '检测完成 · 正在加载图形化结果…';
+            }
+            return;
+        }
+
+        renderResultSummary(null);
+        renderCurves(null);
+
+        if (run && ACTIVE.has(run.status)) {
+            const list = normalizeProjects(run.parameters?.projects?.length ? run.parameters.projects : station?.projects);
+            chipmap.innerHTML = list.length
+                ? processTilesHtml(list, run)
+                : '<div class="text-sm text-gray-500 py-4 text-center" style="grid-column:1 / -1">等待工作站上报检测点位…</div>';
+            hint.textContent = `运行状态：${RUN[run.status] || run.status}${run.progress?.phase ? ` · ${run.progress.phase}` : ''}`;
+            return;
+        }
+
+        if (fresh && station?.state === 'ready' && Array.isArray(station.projects) && station.projects.length) {
+            chipmap.innerHTML = idleTilesHtml(normalizeProjects(station.projects));
+            hint.textContent = `设备就绪 · 芯片 ${station.chipNumber} · 食源性 ${station.panel} 项`;
+            return;
+        }
+
+        chipmap.innerHTML = `<div class="text-sm text-gray-500 py-4 text-center" style="grid-column:1 / -1">${escapeHtml(
+            device
+                ? (station ? (CONNECTION[station.state] || '等待检测设备就绪') : (devices.length ? '请选择检测设备' : '本校尚未配置联机设备'))
+                : '等待检测设备就绪…',
+        )}</div>`;
+        hint.textContent = device?.run ? (RUN[device.run.status] || device.run.status) : '等待检测设备就绪';
+    }
+
     function render() {
         const device = active();
         const station = device?.station;
@@ -173,7 +480,6 @@ export function initPathogenOnline({ signal, onCompleted }) {
         const operator = canWrite();
         const running = ACTIVE.has(run?.status);
         const ready = online && station?.state === 'ready';
-        const fresh = online && !['offline', 'unregistered'].includes(station?.state);
         const connection = online
             ? (station ? (ready && running ? '检测设备已连接' : CONNECTION[station.state]) || '等待设备状态' : (devices.length ? '请选择检测设备' : '本校尚未配置联机设备'))
             : connectionError || '正在连接联机服务';
@@ -199,7 +505,8 @@ export function initPathogenOnline({ signal, onCompleted }) {
         el('retry').disabled = submitting;
         el('retry').textContent = operator && station?.state === 'host_not_running' ? '调起上位机' : '刷新状态';
         deviceSelect.disabled = submitting || !!pending;
-        renderRun(run, fresh);
+        renderRun(run);
+        renderGraph();
     }
 
     async function refresh() {
@@ -251,6 +558,13 @@ export function initPathogenOnline({ signal, onCompleted }) {
             render();
             void refresh();
             if (!pollTimer) pollTimer = setInterval(refresh, 2500);
+            if (!liveTimer) {
+                liveTimer = setInterval(() => {
+                    if (!visible() || signal.aborted) return;
+                    const run = active()?.run;
+                    if (run && ACTIVE.has(run.status)) renderTiming(run);
+                }, 1000);
+            }
         }, 0);
     });
     listen(deviceSelect, 'change', () => {
@@ -278,6 +592,11 @@ export function initPathogenOnline({ signal, onCompleted }) {
     });
     listen(el('retry'), 'click', async () => {
         const device = active();
+        if (resultError) {
+            // 结果图形读取失败时允许手动重试一次
+            resultAttemptedFor = '';
+            resultError = '';
+        }
         try {
             if (canWrite() && online && device?.station?.state === 'host_not_running') {
                 await request(`${endpoint(device)}/wake`, 'POST', {});
@@ -302,6 +621,10 @@ export function initPathogenOnline({ signal, onCompleted }) {
             const { run } = await request(`${endpoint(device)}/runs`, 'POST', job.body);
             device.run = run;
             pending = null;
+            resultDetail = null;
+            resultDetailFor = '';
+            resultAttemptedFor = '';
+            resultError = '';
         } catch (error) {
             if (error.status && error.status < 500 && error.status !== 429) pending = null;
             el('message').textContent = error.message;
@@ -333,6 +656,7 @@ export function initPathogenOnline({ signal, onCompleted }) {
     });
     signal.addEventListener('abort', () => {
         clearInterval(pollTimer);
+        clearInterval(liveTimer);
         clearTimeout(draftTimer);
     }, { once: true });
 }

@@ -1,8 +1,10 @@
 /**
- * 联机检测独立一级菜单 · 交互回归（2026-12-18）
+ * 联机检测独立一级菜单 · 交互与图形化回归（2026-12-18）
  *
- * 覆盖：availability 控制菜单显隐 / 设备就绪后开始按钮可用 / 开始检测后显示运行状态与进度 /
- *       完成后回调刷新共享记录列表 / 共享记录列表在两页间搬迁（UIHelper.syncSharedRecords）。
+ * 覆盖：availability 控制菜单显隐 / 设备就绪后点位靶标与开始按钮可用 /
+ *       开始后显示运行状态、阶段、已运行与预计剩余倒计时、点位「检测中」/
+ *       完成后读取同一条检测记录渲染点位阳性与 Ct、风险摘要与荧光曲线 /
+ *       共享记录列表在两页间搬迁（UIHelper.syncSharedRecords）。
  */
 import { jest } from '@jest/globals';
 import { webcrypto } from 'node:crypto';
@@ -39,7 +41,9 @@ const SECTION_HTML = `
             <span data-online="percent"></span>
             <p data-online="run-context"></p>
             <progress data-online="progress" max="100"></progress>
-            <p data-online="timing"></p>
+            <div data-online="phase"></div>
+            <div data-online="elapsed"></div>
+            <div data-online="remaining"></div>
             <p data-online="result"></p>
             <button data-online="stop" type="button" hidden></button>
         </section>
@@ -58,6 +62,12 @@ const SECTION_HTML = `
             <p data-online="message"></p>
             <button data-online="start" type="submit" disabled></button>
         </form>
+        <span data-online="graph-hint"></span>
+        <div data-online="chipmap"></div>
+        <div data-online="resultSummary" hidden></div>
+        <div data-online="curves" hidden>
+            <div data-online="curveGrid"></div>
+        </div>
     </div>
 `;
 
@@ -66,25 +76,41 @@ const PARAMS = {
     projects: ['p1', 'p2'], inspector: 'tester', remarks: '',
 };
 
+const DETAIL = {
+    record_code: 'RC-1',
+    riskLevel: '中风险',
+    positiveItems: '沙门氏菌(Ct:27.4)',
+    internalControlStatus: '内参: 阳性',
+    rawDetection: {
+        parms: { 'FAM-1': '沙门氏菌', 'HEX-1': '内参' },
+        resultList: { 'FAM-1': true, 'HEX-1': true },
+        ctList: { 'FAM-1': '27.4', 'HEX-1': '25.8' },
+        optimizationDataLists: {
+            'FAM-1': [0.1, 0.15, 0.3, 0.8, 1.6, 2.2],
+            'HEX-1': [0.08, 0.12, 0.25, 0.6, 1.4, 2.0],
+        },
+    },
+};
+
 function deviceWith(run) {
     return [{
         id: 'd1', deviceNo: 'VH-02', name: '联机设备1', lastSeenAt: new Date().toISOString(),
         station: {
-            state: 'ready', chipNumber: 'CHIP-1', panel: '25', selectable: true,
+            state: 'ready', chipNumber: 'CHIP-1', panel: '8', selectable: true,
             projects: [{ id: 'p1', name: '沙门氏菌' }, { id: 'p2', name: '志贺氏菌' }],
         },
         run,
     }];
 }
 
-describe('pathogenOnline (独立一级菜单)', () => {
+describe('pathogenOnline (独立一级菜单 / 图形化)', () => {
     let controller;
-    let devicesCalls;
+    let fetchCalls;
 
     beforeEach(() => {
         document.body.innerHTML = SECTION_HTML;
         controller = new AbortController();
-        devicesCalls = 0;
+        fetchCalls = [];
         jest.spyOn(authService, 'getToken').mockReturnValue('token');
         jest.spyOn(authService, 'getUser').mockReturnValue({ username: 'tester' });
         jest.spyOn(permissionService, 'hasPermission').mockReturnValue(true);
@@ -96,14 +122,15 @@ describe('pathogenOnline (独立一级菜单)', () => {
         jest.clearAllTimers();
     });
 
-    test('availability 开启 → 菜单可见；录入后开始 → 显示运行状态/进度；完成后回调刷新', async () => {
+    test('availability 开启 → 菜单/点位靶标可见；开始后状态与倒计时；完成后渲染 Ct 与荧光曲线', async () => {
         let phase = 'ready';
         global.fetch = jest.fn(async (url) => {
             const u = String(url);
+            fetchCalls.push(u);
             const ok = (body) => ({ ok: true, status: 200, json: async () => body });
             if (u.includes('/api/pathogen-online/availability')) return ok({ enabled: true });
+            if (u.includes('/api/test-records')) return ok({ success: true, data: [DETAIL] });
             if (u.includes('/api/pathogen-online/devices') && u.endsWith('/devices')) {
-                devicesCalls++;
                 const run = phase === 'ready' ? null
                     : phase === 'running'
                         ? { id: 'r1', status: 'running', parameters: PARAMS, progress: { percent: 40, phase: '扩增中', elapsedSeconds: 60, remainingSeconds: 120, at: new Date().toISOString() }, receipt: null }
@@ -127,11 +154,13 @@ describe('pathogenOnline (独立一级菜单)', () => {
         menu.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await flush(40);
 
-        expect(devicesCalls).toBeGreaterThan(0);
         const deviceSelect = document.querySelector('[data-online="devices"]');
         expect(deviceSelect.value).toBe('d1');
         expect(document.querySelector('[data-online="connection"]').textContent).toContain('检测设备已就绪');
-        expect(document.querySelector('[data-online="panel"]').textContent).toContain('食源性 25 项');
+        expect(document.querySelector('[data-online="panel"]').textContent).toContain('食源性 8 项');
+        expect(document.querySelector('[data-online="chipmap"]').textContent).toContain('沙门氏菌');
+        expect(document.querySelector('[data-online="chipmap"]').textContent).toContain('待检测');
+        expect(document.querySelector('[data-online="graph-hint"]').textContent).toContain('设备就绪');
         expect(document.querySelector('[name="chipNumber"]').value).toBe('CHIP-1');
         const start = document.querySelector('[data-online="start"]');
         expect(start.disabled).toBe(false);
@@ -146,20 +175,36 @@ describe('pathogenOnline (独立一级菜单)', () => {
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         await flush(40);
 
-        const runStatus = document.querySelector('[data-online="run-status"]').textContent;
-        expect(runStatus).toBe('检测进行中');
+        expect(document.querySelector('[data-online="run-status"]').textContent).toBe('检测进行中');
         expect(document.querySelector('[data-online="percent"]').textContent).toBe('40%');
-        const startBtn = document.querySelector('[data-online="start"]');
-        expect(startBtn.hidden).toBe(true);
+        expect(document.querySelector('[data-online="phase"]').textContent).toBe('扩增中');
+        expect(document.querySelector('[data-online="elapsed"]').textContent).toBe('01:00');
+        expect(document.querySelector('[data-online="remaining"]').textContent).toMatch(/^01:5\d$|^02:00$/);
+        expect(document.querySelector('[data-online="chipmap"]').textContent).toContain('检测中');
+        expect(document.querySelector('[data-online="start"]').hidden).toBe(true);
         expect(document.querySelector('[data-online="inputs"]').classList.contains('hidden')).toBe(true);
+        expect(document.querySelector('[data-online="curves"]').hidden).toBe(true);
 
-        // 模拟工作站完成 → 刷新看到结果回执并触发 onCompleted
+        // 模拟工作站完成 → 刷新看到结果回执并加载记录详情做图形化
         phase = 'completed';
         document.querySelector('[data-online="retry"]').click();
-        await flush(40);
+        await flush(60);
         expect(document.querySelector('[data-online="run-status"]').textContent).toBe('检测结果已入库');
         expect(document.querySelector('[data-online="result"]').textContent).toContain('报告编号 RC-1');
         expect(onCompleted).toHaveBeenCalled();
+
+        expect(fetchCalls.some((u) => u.includes('/api/test-records'))).toBe(true);
+        const chipText = document.querySelector('[data-online="chipmap"]').textContent;
+        expect(chipText).toContain('沙门氏菌');
+        expect(chipText).toContain('阳性');
+        expect(chipText).toContain('27.4');
+        expect(chipText).toContain('内参');
+        expect(document.querySelector('[data-online="resultSummary"]').hidden).toBe(false);
+        expect(document.querySelector('[data-online="resultSummary"]').textContent).toContain('中风险');
+        const curves = document.querySelector('[data-online="curves"]');
+        expect(curves.hidden).toBe(false);
+        expect(curves.querySelectorAll('svg').length).toBe(2);
+        expect(document.querySelector('[data-online="graph-hint"]').textContent).toContain('检测完成');
     });
 
     test('availability 关闭 → 菜单保持隐藏且不拉取设备', async () => {
