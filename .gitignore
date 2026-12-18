@@ -147,3 +147,9 @@ backend/stress-artifacts/
 # ⚠️ 绝不能入库：一旦随代码进入 backend/prisma/migrations，租户入口门禁会按工作树判定
 # MIGRATIONS_PENDING 并对全站租户返回 503（2026-10-14 生产事件即由此触发）。
 .pending-migrations/
+
+# 3D 结构设计与打印产物（本地保留，不上传 GitHub）
+dq_fs6_3d_design/
+docs/fixed_rig/
+docs/FIXED_RIG_12SLOT_ALGORITHM_AND_3D_DESIGN_20261204.md
+docs/FIXED_RIG_WORKSTATION_V3_DESIGN_20261205.md
