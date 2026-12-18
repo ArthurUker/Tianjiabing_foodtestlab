@@ -1,0 +1,52 @@
+--- a/core/lab/reader_measurement.py
++++ b/core/lab/reader_measurement.py
+@@ -27,10 +27,18 @@
+     presence_rule = project.get('rule_method') == 'presence'
+     if dark_fraction >= .25 or (bright_clipped and not presence_rule):
+         raise ReaderFailure("膜面大面积曝光截断，无法确认 C/T 显色，请调整曝光后重新拍摄。", "quality_failed")
++    clipped_bands = []
+     for lo, hi in (project['c_region'], project['t_region']):
+-        clipped = raw[int(lo*n):int(hi*n)] <= 2
++        start, stop = int(lo*n), int(hi*n)
++        clipped = raw[start:stop] <= 2
+         if np.any(clipped[:-1] & clipped[1:]):
+-            raise ReaderFailure("预期色带区域已截黑，显色深浅信息丢失，请重新拍摄。", "quality_failed")
++            clipped_bands.append(np.flatnonzero(clipped) + start)
++        else:
++            clipped_bands.append(np.empty(0, dtype=int))
++    local_band_clipped = any(band.size for band in clipped_bands)
++    clipped_error = "预期色带区域已截黑，显色深浅信息丢失，请重新拍摄。"
++    if local_band_clipped and not (spatial and presence_rule and not bright_clipped):
++        raise ReaderFailure(clipped_error, "quality_failed")
+     x = np.linspace(0., 1., n)
+     trend = np.column_stack([np.ones(n), x-.5, (x-.5)**2])
+     rough = gaussian_filter1d(np.maximum(gaussian_filter1d(raw, max(5,n/12))-raw, 0),1)
+@@ -124,6 +132,18 @@
+         c_detected,t_detected=detected
+     else:
+         c_detected, t_detected = bool(values[0] >= threshold), bool(values[1] >= threshold)
++    if local_band_clipped:
++        # A locally clipped band can still establish presence when the same
++        # original-pixel fit confirms both lines and clipping stays in a band.
++        localized = all(
++            np.all(np.abs(clipped-center) <= max(2., 2.5*sigma*n))
++            for clipped, center, sigma in zip(clipped_bands, indices, p[7:9])
++        )
++        joint_clipping = (np.median(rgb_pixels, axis=0) <= 2).all(axis=1)
++        color_information_lost = any(joint_clipping[band].any() for band in clipped_bands)
++        if not (c_detected and t_detected and min(supports) >= .8 and localized) or color_information_lost:
++            raise ReaderFailure(clipped_error, "quality_failed")
++
+     weak_bands = [False, False]
+     if spatial and presence_rule:
+         weak_bands = [bool(not detected and value>=.5*threshold and depth>=.5*threshold and coverage>=.6)
+@@ -151,7 +171,8 @@
+             'transverse_rows':int(pixels.shape[0]),'fit_evaluations':fit.nfev,
+             'acquisition_quality':{'version':'membrane-clipping-v3','status':'missing_band_unobservable' if unobservable else 'both_bands_visible_on_clipped_background' if bright_clipped else 'passed',
+                                    'bright_clipped_fraction':bright_fraction,'dark_clipped_fraction':dark_fraction,
+-                                   'scope':'presence only when both bands survive clipping; absence and depth are not recoverable' if bright_clipped else 'clipping checks only; not a guarantee of optical calibration'},
++                                   'scope':'presence only when both bands survive clipping; absence and depth are not recoverable' if bright_clipped or local_band_clipped else 'clipping checks only; not a guarantee of optical calibration',
++                                   **({'local_band_clipping': 'both_bands_confirmed'} if local_band_clipped else {})},
+             'method':'lab-green-spatial-bands-v4' if spatial else 'lab-green-joint-background-bands-v3','coordinate_method':'identity-constrained-two-band-fit-v3',
+             'c_region':project['c_region'],'t_region':project['t_region'],
+             'optical_validation':'experimental_not_calibrated_to_visual_depth'}

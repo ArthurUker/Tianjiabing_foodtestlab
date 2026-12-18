@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>异常检测记录 · 人工终审</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#192c3a;background:#edf2f4;accent-color:#09665c}
+*{box-sizing:border-box}body{margin:0}main{max-width:1260px;margin:auto;padding:24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:16px}h1{font-size:clamp(1.45rem,3vw,2rem);margin:0}h2{font-size:1.22rem;margin:0}
+#progress{font-variant-numeric:tabular-nums;color:#09665c;font-weight:700;white-space:nowrap}
+.layout{display:grid;grid-template-columns:minmax(225px,26%) minmax(0,1fr);gap:16px;align-items:start}
+.panel{background:#fff;border:1px solid #cbd8df;border-radius:12px;padding:16px}
+#queue{display:grid;gap:6px;max-height:75vh;overflow:auto;padding:4px}
+button,select,input,textarea{font:inherit}button{background:#e3edf0;color:#22404e;border:0;border-radius:8px;padding:9px 12px;cursor:pointer}
+button[aria-current=true],button.primary{background:#09665c;color:#fff}button:disabled{opacity:.55;cursor:default}
+#queue button{text-align:left}#queue label{display:block}small,.muted{color:#466271;font-size:.9rem}
+#queue button[aria-current=true] small{color:#e1faf3}
+.top{display:flex;justify-content:space-between;align-items:start;gap:10px}.top p{margin:6px 0 12px}
+.evidence-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:18px;align-items:start}
+figure{margin:0;min-width:0}figure img{display:block;max-width:100%;width:100%;height:min(54vh,620px);object-fit:contain;background:#e4ebee;border-radius:8px}
+figcaption{margin-top:7px;overflow-wrap:anywhere}a{color:#075c6d}
+form{display:grid;gap:10px}form label{display:block;font-weight:600}form select,form input:not([type=checkbox]),form textarea{display:block;width:100%;margin-top:4px;border:1px solid #aac0ca;border-radius:7px;padding:8px;background:#fff;color:#192c3a}
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+form textarea{resize:vertical;min-height:62px}form .confirm{font-weight:400}#message{margin:0;min-height:1.2em;color:#1c6451}#message.error{color:#a12925}
+details{margin-top:14px;padding:10px;background:#f2f6f7;border-radius:8px}summary{cursor:pointer;font-weight:650}#machine{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:2px}
+@media(max-width:780px){main{padding:12px}.layout,.evidence-grid{grid-template-columns:1fr}#queue{max-height:195px;grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:12px}}
+</style>
+</head>
+<body><main>
+<header><h1>异常检测记录 · 人工终审</h1><span id="progress">正在加载</span></header>
+<div class="layout">
+<nav class="panel" aria-label="待审记录"><div id="queue"></div></nav>
+<article class="panel" id="review" hidden>
+<div class="top"><div><h2 id="title"></h2><p id="meta" class="muted"></p></div>
+<div><button type="button" id="previous" aria-label="上一条">↑</button> <button type="button" id="next" aria-label="下一条">↓</button></div></div>
+<div class="evidence-grid">
+<figure><a id="imageLink" target="_blank" rel="noopener noreferrer"><img id="photo" alt="检测卡原始照片"></a>
+<figcaption><a id="original" target="_blank" rel="noopener noreferrer">查看原图（可放大）</a> <span id="photoId" class="muted"></span></figcaption></figure>
+<form id="form">
+<label>终审结论<select id="verdict" required><option value="">请选择</option><option value="pass">合格</option><option value="fail">不合格</option><option value="invalid">无效</option><option value="uncertain">无法判断</option><option value="retake">需要重拍</option></select></label>
+<div class="split"><label>C 线 <select id="c"></select></label><label>T 线 <select id="t"></select></label></div>
+<label>卡面项目与选项<select id="project_match"><option value="">未标注</option><option value="match">一致</option><option value="mismatch">不一致</option><option value="uncertain">无法核对</option></select></label>
+<label>审阅人<input id="reviewer" required maxlength="60" autocomplete="name"></label>
+<label>备注<textarea id="note" maxlength="1500" placeholder="例如目视情况、项目误选或参考依据"></textarea></label>
+<label class="confirm"><input id="confirmed" type="checkbox" required> 已查看原图并确认结论</label>
+<button class="primary" id="save" type="submit">保存人工终审</button>
+<p id="message" role="status"></p>
+</form></div>
+<details id="comparison"><summary>查看系统读数和原业务备注</summary><pre id="machine"></pre></details>
+</article></div></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const labels = {carbofuran:"克百威",thiamethoxam:"噻虫嗪",triazophos:"三唑磷",carbendazim:"多菌灵",methamidophos:"甲胺磷",
+    lean_meat_triplex:"瘦肉精三联",clenbuterol:"克伦特罗",ractopamine:"莱克多巴胺",salbutamol:"沙丁胺醇",methidathion:"杀扑磷"};
+const outcomes = {positive:"阳性／不合格",negative:"阴性／合格",invalid:"无效"};
+const fields = ["verdict","c","t","project_match","note","reviewer"];
+let cases = [], current = 0, dirty = false, saving = false;
+for (const key of ["c","t"]) {
+    for (const [value,label] of [["","未标注"],["visible","可见"],["weak","弱线"],["absent","未见"],["uncertain","无法判断"]]) {
+        $(key).append(new Option(label,value));
+    }
+}
+function info(message,error=false) {
+    $("message").textContent=message;
+    $("message").classList.toggle("error",error);
+}
+function queue() {
+    $("progress").textContent="已保存 "+cases.filter(c=>c.review).length+" / "+cases.length;
+    $("queue").replaceChildren();
+    cases.forEach((r,i)=>{
+        const button=document.createElement("button");button.type="button";
+        button.setAttribute("aria-current",String(i===current));
+        button.textContent=(i+1)+" · "+(r.sample || "样品未填写");
+        const detail=document.createElement("small");
+        detail.textContent=(r.review?"已审":r.role)+" · "+(labels[r.channel_id] || r.channel_id);
+        button.append(document.createElement("br"),detail);
+        button.onclick=()=>show(i);
+        $("queue").append(button);
+    });
+}
+function show(i) {
+    if (saving || i<0 || i>=cases.length || (dirty && !confirm("当前标注未保存，确定切换吗？"))) return;
+    current=i;dirty=false;
+    const r=cases[i];const url="photos/"+encodeURIComponent(r.id);
+    $("title").textContent=(i+1)+" · "+(labels[r.channel_id] || r.channel_id)+(r.slots>1?" · 第 "+r.slot+" 窗":"");
+    $("meta").textContent=[r.day,r.sample,"项目："+(labels[r.project]||r.project),r.role].filter(Boolean).join(" · ");
+    $("photo").src=url;$("imageLink").href=url;$("original").href=url;
+    $("photoId").textContent=r.id.slice(0,8);
+    for (const key of fields) $(key).value=r.review?.[key] ?? (key==="reviewer" ? sessionStorage.getItem("anomaly-reviewer") || "" : "");
+    $("confirmed").checked=false;$("comparison").open=false;
+    const fmt=n=>typeof n==="number"?n.toFixed(2):"—";
+    $("machine").textContent=[
+        "业务原结果："+(r.original_result||"—"),
+        "自动识别："+(outcomes[r.algorithm.final_result]||outcomes[r.algorithm.image_result]||"—"),
+        "C="+fmt(r.algorithm.c)+"   T="+fmt(r.algorithm.t)+"   判读容差="+fmt(r.algorithm.tolerance),
+        "原备注："+(r.remark||"—"),"记录编号："+r.record_code,"识别 ID："+r.id
+    ].join("\n");
+    $("previous").disabled=i===0;$("next").disabled=i===cases.length-1;
+    info(r.review?"已保存第 "+r.review.version+" 版":"");
+    $("review").hidden=false;queue();
+}
+$("previous").onclick=()=>show(current-1);
+$("next").onclick=()=>show(current+1);
+$("form").oninput=()=>{dirty=true};
+$("form").onsubmit=async event=>{
+    event.preventDefault();if(saving)return;
+    const r=cases[current];const payload=Object.fromEntries(fields.map(key=>[key,$(key).value]));
+    Object.assign(payload,{record_id:r.record_id,version:r.review?.version || 0,confirmed:$("confirmed").checked});
+    saving=true;
+    const controls=Array.from($("form").elements);
+    controls.forEach(control=>control.disabled=true);
+    try{
+        const response=await fetch("api/review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+        const saved=await response.json();if(!response.ok)throw Error(saved.error);
+        r.review=saved;dirty=false;sessionStorage.setItem("anomaly-reviewer",saved.reviewer);
+        $("confirmed").checked=false;info("已保存第 "+saved.version+" 版");queue();
+    }catch(e){info(e.message,true)}
+    finally{saving=false;controls.forEach(control=>control.disabled=false)}
+};
+window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue="";}});
+fetch("api/cases").then(response=>{if(!response.ok)throw Error("无法打开终审清单");return response.json()})
+    .then(data=>{cases=data;show(Math.max(0,cases.findIndex(row=>!row.review)))})
+    .catch(e=>{$("progress").textContent=e.message});
+</script>
+</body></html>

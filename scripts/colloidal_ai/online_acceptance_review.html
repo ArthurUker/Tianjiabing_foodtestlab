@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三校检测卡复核</title>
+<!-- shared-review-style -->
+<style>
+[hidden]{display:none!important}.toolbar,.controls,.actions,.tags{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.toolbar{margin:10px 0}.toolbar select{min-width:0;flex:1;padding:7px;border:1px solid #aac0ca;border-radius:6px;background:white;color:inherit}
+.queue-status{background:#fff7e2}.outcome{color:#486574}.controls{margin-bottom:8px}
+.viewport{--fit-height:65vh;max-height:var(--fit-height);overflow:auto;background:#e4ebee;border-radius:8px}
+.frame{position:relative;width:min(100%,calc(var(--aspect, 1) * var(--fit-height)));margin-inline:auto}.frame img{height:auto;border-radius:0}
+.frame.zoom{width:190%;margin-inline:0}.frame.marking img{cursor:crosshair}
+.model-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.view-switch{display:inline-flex;gap:3px;padding:3px;background:#e3edf0;border-radius:9px}
+.view-switch button{padding:7px 9px}.view-switch .model-button[aria-pressed=false]{background:#fff;border:1px solid #9ab7b4}
+.model-panel{margin-top:10px;padding:10px;border:1px solid #cbd8df;border-radius:8px;background:#f7fafb;overflow-wrap:anywhere}
+.model-panel h3,.model-panel p{margin:0}.model-panel h3{font-size:1rem}.model-panel ul{display:grid;gap:5px;list-style:none;padding:0;margin:8px 0}
+.legend{font-size:.85rem;line-height:1.7}.legend span{padding-left:5px;border-left:4px solid var(--swatch);white-space:nowrap}
+.mark{position:absolute;transform:translate(-50%,-50%);border:2px solid white;border-radius:50%;width:24px;height:24px;text-align:center;color:white;background:#185881;font-size:11px;line-height:19px;pointer-events:none}
+.mark.t{background:#93234e}.controls button[aria-pressed=true]{background:#09665c;color:#fff}
+.channel{margin:0;padding:10px;border:1px solid #cbd8df;background:#f7fafb}.channel summary{margin-bottom:6px}
+.channel.target{border-color:#af7125;background:#fffbf2}.channel .split,.split.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.tags label{font-weight:400}fieldset{margin:0;border:1px solid #cbd8df;border-radius:7px;padding:8px}
+#comparison #machine{font:inherit;line-height:1.45}.batch{margin-top:14px}
+#report p{margin:6px 0}.comparison-note{color:#684d29}
+details[open] > summary{margin-bottom:6px}.form-status{font-size:.9rem;color:#466271;margin:0}
+@media(max-width:780px){.viewport{--fit-height:48vh}.top{flex-wrap:wrap}header{align-items:start}#queue{max-height:180px}}
+</style>
+</head>
+<body><main>
+<header><h1>三校检测卡复核</h1><span id="progress" aria-live="polite">正在加载</span></header>
+<div class="layout">
+<nav class="panel" aria-label="审阅队列">
+<h2>实拍队列</h2>
+<div class="toolbar">
+<select id="school" aria-label="学校"><option value="">全部学校</option><option value="school_tjb">田家炳中学</option><option value="school_zhsy">实验中学</option><option value="school_zhyz">珠海一中</option></select>
+<select id="filter" aria-label="审阅状态"><option value="">全部状态</option><option value="pending">待二审</option><option value="third_pending">待三审</option><option value="third_attention">三审异常</option><option value="complete">已复核</option></select>
+</div>
+<div id="queue"></div>
+</nav>
+<article class="panel" id="review" hidden>
+<div class="top"><div><h2 id="title"></h2><p id="meta" class="muted"></p></div>
+<div class="actions"><button type="button" id="previous">上一张</button><button type="button" id="next">下一张</button></div></div>
+<div class="evidence-grid">
+<figure>
+<div class="controls"><div class="view-switch" role="group" aria-label="照片显示方式"><button type="button" id="plainView" aria-pressed="true">原图</button><button type="button" class="model-button" id="modelView" aria-pressed="false">模型标注</button></div><button type="button" id="zoom" aria-pressed="false">放大</button><a id="original" target="_blank" rel="noopener noreferrer">打开原始照片</a></div>
+<div class="viewport"><div class="frame" id="frame"><img id="photo" alt="检测卡原始照片"><canvas class="model-overlay" id="modelOverlay" role="img" aria-label="线上识别回执中的卡位、选窗、测量区和 C/T 取样线" hidden></canvas><div id="marks"></div></div></div>
+<figcaption id="photoId" class="muted"></figcaption>
+<section id="modelPanel" class="model-panel" aria-label="模型识别结果" hidden>
+<h3 id="modelStatus" aria-live="polite"></h3>
+<div id="modelLegend" class="controls legend" hidden>
+<span style="--swatch:#eab308">黄虚线 · 推算卡位</span><span style="--swatch:#16a34a">绿框 · 选窗</span><span style="--swatch:#0891b2">青框 · 测量区</span><span style="--swatch:#9333ea">紫线 · C 取样</span><span style="--swatch:#e11d48">红线 · T 取样</span>
+</div>
+<ul id="modelReadings"></ul><p class="muted" id="modelNote"></p>
+</section>
+<div class="controls" id="marking" hidden>
+<select id="markWindow" aria-label="标线的窗"></select>
+<button id="markC" type="button" aria-pressed="false">标 C 线</button>
+<button id="markT" type="button" aria-pressed="false">标 T 线</button>
+<button id="clearMarks" type="button">清除本窗标记</button>
+</div>
+<p id="markHelp" class="muted" hidden>选中 C 或 T 后，点击原图上的线中心。</p>
+</figure>
+<form id="form">
+<div class="actions"><button id="second" type="button">二审</button><button id="third" type="button" hidden>三审</button></div>
+<p class="form-status" id="guide"></p>
+<div class="split">
+<label>照片判读条件<select id="photoState" required></select></label>
+<label id="matchLabel">卡面与所选项目<select id="match" required></select></label>
+</div>
+<div id="windows"></div>
+<fieldset><legend>问题标记（选填）</legend><div id="issues" class="tags"></div></fieldset>
+<label>审阅人<input id="reviewer" required maxlength="60" autocomplete="name"></label>
+<label>备注<textarea id="note" maxlength="1500" placeholder="记录图像问题或作出判断的依据"></textarea></label>
+<label class="confirm"><input id="confirmed" type="checkbox" required> 已查看原图并确认本次标注</label>
+<button class="primary" id="save" type="submit">保存二审</button>
+<p id="message" role="status"></p>
+</form>
+</div>
+<details id="comparison" hidden><summary>查看线上回执与人工判读对照</summary><pre id="machine"></pre></details>
+</article>
+</div>
+<section class="panel batch" aria-label="批次终审">
+<h2>批次终审</h2>
+<div id="report"></div>
+<div class="actions"><a href="api/snapshot">下载当前复核快照</a><button id="seal" type="button" disabled>封存本批终审</button><a id="sealed" hidden>下载最近封存</a></div>
+<p class="muted" id="sealInfo" role="status"></p>
+</section>
+</main>
+<script type="module">
+import { recognitionGeometry } from './assets/RecognitionImages.js';
+
+const $ = id => document.getElementById(id);
+const labels = {carbofuran:"克百威",isocarbophos:"水胺硫磷",thiamethoxam:"噻虫嗪",enrofloxacin:"恩诺沙星",
+    florfenicol:"氟苯尼考",lead:"铅",cadmium:"镉",lean_meat_triplex:"瘦肉精三联",
+    clenbuterol:"盐酸克伦特罗",ractopamine:"莱克多巴胺",salbutamol:"沙丁胺醇"};
+const states = {pending:"待二审",third_pending:"待三审",done:"二审完成",third_done:"三审完成"};
+const thirdDecisions = {pass:"三审通过", missing_output:"三审：模型缺读数", retake:"三审：需重拍"};
+const outcomes = {agreement:"判读一致",disagreement:"判读不一致",missing_output:"线上缺读数",
+    uncertain:"无法确认",project_mismatch:"项目错选",no_card:"无卡",no_card_with_output:"无卡但线上有输出"};
+const photoStates = {readable:"可判读",partial:"部分可判读",retake:"需重拍",no_card:"无卡",uncertain:"无法确认"};
+const visibility = {visible:"可见",weak:"弱线",absent:"未见",uncertain:"无法判断"};
+const verdicts = {pass:"合格",fail:"不合格",invalid:"无效",uncertain:"无法判断"};
+const defaultWindowReview = {c:"visible", t:"visible", verdict:"pass"};
+const aiVerdicts = {negative:"合格",positive:"不合格",invalid:"无效"};
+const issues = {weak_line:"弱线",glare:"高光/反光",blur:"模糊",occlusion:"遮挡",
+    direction:"方向",window:"窗位/顺序",extra_window:"多识别框",other:"其他"};
+let cases = [], current = null, stage = "second", dirty = false, saving = false;
+let points = {}, markLine = null, modelView = false;
+let sealId = null, revision = null;
+const aiStatus = {ok:"正常",partial:"部分出结果",orientation_failed:"方向未确认"};
+const valueText = n => typeof n === "number" ? n.toFixed(2) : "—";
+const presenceText = v => v === true ? "检出" : v === false ? "未检出" : "未判定";
+const seenKey = id => "acceptance-model-seen-" + id;
+const name = item => labels[item] || item;
+const reviewStatus = row => thirdDecisions[row.third?.decision] || states[row.state];
+const needsAttention = row => row.state === "third_done" && !["agreement","no_card"].includes(row.outcome);
+const label = (text, element) => {
+    const node = document.createElement("label");
+    node.append(text, element);
+    return node;
+};
+function options(select, choices, empty="请选择") {
+    select.replaceChildren(new Option(empty, ""));
+    for (const [value, title] of Object.entries(choices)) select.add(new Option(title, value));
+    return select;
+}
+options($("photoState"), photoStates);
+options($("match"), {match:"一致",mismatch:"不一致",uncertain:"无法核对"});
+for (const [value, title] of Object.entries(issues)) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = value;
+    $("issues").append(label(title, box));
+}
+function info(text, error=false) {
+    $("message").textContent = text;
+    $("message").classList.toggle("error", error);
+}
+function canLeave() {
+    return !saving && (!dirty || confirm("当前标注未保存，离开这张照片吗？"));
+}
+function listed() {
+    const school = $("school").value;
+    const filter = $("filter").value;
+    return cases.filter(row => {
+        if (school && row.school !== school) return false;
+        if (filter === "third_attention") return needsAttention(row);
+        if (filter === "complete") return ["done","third_done"].includes(row.state);
+        return !filter || row.state === filter;
+    });
+}
+function renderQueue() {
+    const assessed = cases.filter(row => row.second).length;
+    const needsThird = cases.filter(row => row.state === "third_pending").length;
+    const rows = listed();
+    $("progress").textContent = "二审 " + assessed + "/" + cases.length + " · 待三审 " + needsThird;
+    $("queue").replaceChildren();
+    if (!rows.length) $("queue").textContent = "当前筛选范围没有照片";
+    for (const r of rows) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-current", String(r === current));
+        button.classList.toggle("queue-status", r.state === "third_pending" || needsAttention(r));
+        button.textContent = (cases.indexOf(r)+1) + " · " + name(r.project);
+        const sub = document.createElement("small");
+        sub.textContent = r.school_name + " · " + reviewStatus(r);
+        button.append(document.createElement("br"), sub);
+        button.onclick = () => { if (canLeave()) show(r); };
+        $("queue").append(button);
+    }
+    const cursor = rows.indexOf(current);
+    $("previous").disabled = cursor <= 0;
+    $("next").disabled = cursor === -1 || cursor === rows.length-1;
+    const groups = [
+        ["全部", cases], ["田家炳中学", cases.filter(r => r.school === "school_tjb")],
+        ["实验中学", cases.filter(r => r.school === "school_zhsy")], ["珠海一中", cases.filter(r => r.school === "school_zhyz")],
+        ["单检", cases.filter(r => r.channels.length === 1)], ["三联", cases.filter(r => r.channels.length === 3)]
+    ];
+    $("report").replaceChildren(...groups.map(([group, cards]) => {
+        const p = document.createElement("p");
+        const done = cards.filter(r => ["done","third_done"].includes(r.state));
+        const count = Object.keys(outcomes).map(k => [outcomes[k], done.filter(r => r.outcome === k).length]).filter(([,n]) => n);
+        p.textContent = group + " " + done.length + "/" + cards.length + " 已复核" +
+            (count.length ? " · " + count.map(([title,n]) => title + " " + n).join(" · ") : "");
+        return p;
+    }));
+    $("seal").disabled = assessed !== cases.length || needsThird > 0 || cases.length === 0;
+    $("sealInfo").textContent = sealId === revision && sealId ? "当前版本已封存 · " + sealId.slice(0,12)
+        : $("seal").disabled ? "完成本批二审及待处理三审后可封存。当前进度可随时下载。"
+        : "封存会保存当前清单、逐卡判读及对应审阅版本。";
+    if (sealId) {
+        $("sealed").href = "api/sealed/" + sealId;
+        $("sealed").hidden = false;
+    }
+}
+function renderMarks() {
+    $("marks").replaceChildren();
+    const item = points[$("markWindow").value] || {};
+    for (const [line, xy] of Object.entries(item)) {
+        const marker = document.createElement("span");
+        marker.className = "mark " + line;
+        marker.textContent = line.toUpperCase();
+        marker.style.left = (xy[0]*100) + "%";
+        marker.style.top = (xy[1]*100) + "%";
+        $("marks").append(marker);
+    }
+    $("frame").classList.toggle("marking", !!markLine);
+    $("markC").setAttribute("aria-pressed", String(markLine === "c"));
+    $("markT").setAttribute("aria-pressed", String(markLine === "t"));
+}
+function windowForm(r, saved) {
+    const components = r.channels.map((channel, slot) => {
+        const details = document.createElement("details");
+        const targeted = stage === "third" && r.targets.includes(channel);
+        details.className = "channel" + (targeted ? " target" : "");
+        details.open = stage === "second" || targeted;
+        details.dataset.channel = channel;
+        const title = document.createElement("summary");
+        title.textContent = (r.channels.length > 1 ? "第 " + (slot+1) + " 窗 · " : "") + name(channel) + (targeted ? " · 复核重点" : "");
+        const grid = document.createElement("div");
+        grid.className = "split three";
+        for (const [key, text, choices] of [["c","C 线",visibility],["t","T 线",visibility],["verdict","照片判读",verdicts]]) {
+            const select = options(document.createElement("select"), choices);
+            select.dataset.field = key;
+            select.value = saved?.channels?.[channel]?.[key] || "";
+            select.onchange = () => {
+                if (key !== "verdict" && !["visible","weak"].includes(select.value) && points[channel]) {
+                    delete points[channel][key];
+                    renderMarks();
+                }
+            };
+            grid.append(label(text, select));
+        }
+        details.append(title,grid);
+        return details;
+    });
+    $("windows").replaceChildren(...components);
+}
+function byPhotoState() {
+    const noCard = $("photoState").value === "no_card";
+    $("matchLabel").hidden = noCard;
+    $("match").disabled = noCard;
+    $("windows").hidden = noCard;
+    $("marking").hidden = $("markHelp").hidden = stage !== "third" || noCard;
+    $("marks").hidden = $("marking").hidden;
+    if (noCard) markLine = null;
+    renderMarks();
+}
+function show(r, nextStage=null) {
+    current = r;
+    dirty = false;
+    renderQueue();
+    $("review").hidden = !r;
+    if (!r) return;
+    stage = nextStage || (r.state === "third_pending" || r.third?.decision ? "third" : "second");
+    $("second").setAttribute("aria-current", String(stage === "second"));
+    $("third").setAttribute("aria-current", String(stage === "third"));
+    $("third").hidden = !["third_pending","third_done"].includes(r.state);
+    const saved = stage === "third" ? (r.third || r.second) : r.second;
+    const formReview = saved ?? (stage === "second" ? {
+        photo:"readable", project_match:"match",
+        channels:Object.fromEntries(r.channels.map(channel => [channel,defaultWindowReview])),
+    } : null);
+    $("title").textContent = name(r.project);
+    $("meta").textContent = r.school_name + " · " + r.captured_at + " · " + reviewStatus(r);
+    $("photoId").textContent = "识别 ID " + r.id + " · SHA-256 " + r.photo_sha256.slice(0,12);
+    $("photo").src = $("original").href = "photos/" + r.id;
+    $("zoom").setAttribute("aria-pressed","false");
+    $("frame").classList.remove("zoom");
+    showImageMode();
+    $("photoState").value = formReview?.photo || "";
+    $("match").value = formReview?.project_match || "";
+    $("reviewer").value = saved?.reviewer || sessionStorage.getItem("acceptance-reviewer") || "";
+    $("note").value = stage === "third" && !r.third ? "" : (saved?.note || "");
+    $("confirmed").checked = false;
+    $("issues").querySelectorAll("input").forEach(box => { box.checked = saved?.issues?.includes(box.value) || false; });
+    points = stage === "third" ? Object.fromEntries(r.channels.map(ch => [ch, structuredClone(saved?.channels?.[ch]?.points || {})])) : {};
+    markLine = null;
+    $("markWindow").replaceChildren(...r.channels.map(ch => new Option(name(ch),ch)));
+    $("markWindow").value = r.targets[0] || r.channels[0];
+    windowForm(r, formReview);
+    byPhotoState();
+    $("comparison").open = false;
+    $("comparison").hidden = !r.second;
+    $("save").textContent = stage === "third" ? "保存三审" : "保存二审";
+    $("guide").textContent = stage === "third"
+        ? "优先检查标出的窗。可沿用二审结论，也可修改并在原图标明线位。"
+        : (r.second ? "修改二审会保留旧版本，并重新判断是否需要三审。" : "已预填常见结果。请核对原图，有差异时修改后保存。");
+    const revision = stage === "third" ? r.third : r.second;
+    info(revision ? "已保存第 " + revision.version + " 版" : "");
+}
+function machineText(r) {
+    const machine = r.machine;
+    const status = aiStatus[machine.status] || machine.status || "未给出";
+    const rows = ["线上识别状态：" + status];
+    if (machine.reason) rows.push("原因：" + machine.reason);
+    if (typeof machine.guidance === "string") rows.push(machine.guidance);
+    for (const ch of r.channels) {
+        const ref = r.second.channels[ch];
+        const abs = r.third?.channels?.[ch];
+        const ai = machine.channels[ch];
+        const detail = r.comparison[ch];
+        rows.push("", name(ch),
+            "线上：" + (ai ? (aiVerdicts[ai.final_result] || "未给出结论") + " · C " + presenceText(ai.c_present) + " / T " + presenceText(ai.t_present) +
+                " · C=" + valueText(ai.c) + " T=" + valueText(ai.t) : "未给出通道"));
+        if (ref) rows.push("人工二审：C " + visibility[ref.c] + " / T " + visibility[ref.t] + " · " + verdicts[ref.verdict]);
+        if (abs) rows.push("人工三审：C " + visibility[abs.c] + " / T " + visibility[abs.t] + " · " + verdicts[abs.verdict]);
+        if (detail) rows.push("对照：" + outcomes[detail.result] +
+            (detail.line_differences.length ? " · " + detail.line_differences.map(s => s.toUpperCase()).join("、") + " 线观察有差异" : ""));
+    }
+    if (r.record_ids.length) rows.push("", "线上业务记录 ID：" + r.record_ids.join("、"));
+    return rows.join("\n");
+}
+$("comparison").ontoggle = () => {
+    if ($("comparison").open && current?.second) {
+        sessionStorage.setItem(seenKey(current.id),"1");
+        $("machine").textContent = machineText(current);
+    }
+};
+function drawModel() {
+    const canvas = $("modelOverlay");
+    const model = current?.modelPreview?.geometry;
+    const img = $("photo");
+    canvas.hidden = true;
+    delete canvas.dataset.shapes;
+    $("modelLegend").hidden = true;
+    if (!modelView || !model || (!model.slot && !model.windows.length) || !img.complete ||
+        img.currentSrc !== img.src || !img.naturalWidth) return;
+    if (model.width !== img.naturalWidth || model.height !== img.naturalHeight) {
+        $("modelNote").textContent = "原图尺寸与回执坐标无法对齐，判读回执见上方。";
+        return;
+    }
+    const shapes = [
+        ...(model.slot ? [{points:model.slot, color:"#eab308", dashed:true}] : []),
+        ...model.windows.map((points,i) => ({points,color:"#16a34a",label:"W"+(i+1)})),
+        ...model.regions.map(points => ({points,color:"#0891b2"})),
+        ...model.lines.map(line => ({points:line.points,color:line.label === "C" ? "#9333ea" : "#e11d48",label:line.label})),
+    ];
+    if (!shapes.length) return;
+    const width = img.clientWidth, height = img.clientHeight;
+    if (!width || !height) return;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width*ratio);
+    canvas.height = Math.round(height*ratio);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(ratio,ratio);
+    for (const shape of shapes) {
+        const mapped = shape.points.map(([x,y]) => [x*width/model.width,y*height/model.height]);
+        ctx.beginPath();
+        ctx.moveTo(...mapped[0]);
+        for (const point of mapped.slice(1)) ctx.lineTo(...point);
+        if (mapped.length > 2) ctx.closePath();
+        ctx.setLineDash(shape.dashed ? [7,5] : []);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = shape.color;
+        ctx.stroke();
+        if (shape.label) {
+            const [x,y] = mapped[0];
+            const labelX = Math.max(4,Math.min(width-25,shape.points.length === 2 ? mapped[1][0]+5 : x-22));
+            const labelY = Math.max(15,Math.min(height-3,y+4));
+            ctx.font = "bold 13px system-ui";
+            ctx.setLineDash([]);
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "white";
+            ctx.strokeText(shape.label,labelX,labelY);
+            ctx.fillStyle = shape.color;
+            ctx.fillText(shape.label,labelX,labelY);
+        }
+    }
+    canvas.hidden = false;
+    $("modelLegend").hidden = false;
+    canvas.dataset.shapes = shapes.length;
+}
+async function showImageMode() {
+    const row = current;
+    $("plainView").setAttribute("aria-pressed",String(!modelView));
+    $("modelView").setAttribute("aria-pressed",String(modelView));
+    $("modelOverlay").hidden = true;
+    $("modelPanel").hidden = !modelView || !row;
+    if (!modelView || !row) return;
+    $("modelStatus").textContent = "正在读取线上识别回执…";
+    $("modelLegend").hidden = true;
+    $("modelReadings").replaceChildren();
+    $("modelNote").textContent = "";
+    try {
+        if (!row.modelPreview) {
+            const response = await fetch("api/model/"+row.id);
+            if (!response.ok) throw Error("暂时无法读取线上识别回执，请切换后重试。");
+            const {machine,trace} = await response.json();
+            row.modelPreview = {machine,trace,geometry:recognitionGeometry(trace?.events)};
+        }
+        if (row !== current || !modelView) return;
+        const {machine,trace,geometry} = row.modelPreview;
+        sessionStorage.setItem(seenKey(row.id),"1");
+        $("modelStatus").textContent = "线上识别 · " + (aiStatus[machine.status] || machine.status || "状态未知");
+        for (const channel of row.channels) {
+            const li = document.createElement("li");
+            const a = machine.channels[channel];
+            li.textContent = name(channel) + " · " + (a ? (aiVerdicts[a.final_result] || "未出结论") +
+                " · C " + presenceText(a.c_present) + "（" + valueText(a.c) + "） · T " + presenceText(a.t_present) + "（" + valueText(a.t) + "）"
+                : "未出该通道读数");
+            $("modelReadings").append(li);
+        }
+        const reason = new Set([trace?.error,machine.reason].filter(value => typeof value === "string" && value));
+        const hasLocations = geometry.slot || geometry.windows.length;
+        $("modelNote").textContent = [...reason,
+            hasLocations ? (geometry.lines.length ? "C/T 彩线为取样位置，显色判定见上方回执。" : "本回执仅有几何坐标，无可绘制的 C/T 取样线。")
+            : "该回执没有可绘制的原图坐标。"].join(" ");
+        drawModel();
+    } catch (error) {
+        if (row === current && modelView) $("modelStatus").textContent = error.message;
+    }
+}
+$("plainView").onclick = () => { modelView = false; showImageMode(); };
+$("modelView").onclick = () => { modelView = true; showImageMode(); };
+new ResizeObserver(drawModel).observe($("photo"));
+$("second").onclick = () => { if (stage !== "second" && canLeave()) show(current,"second"); };
+$("third").onclick = () => { if (stage !== "third" && canLeave()) show(current,"third"); };
+$("previous").onclick = () => { if (canLeave()) show(listed()[listed().indexOf(current)-1]); };
+$("next").onclick = () => { if (canLeave()) show(listed()[listed().indexOf(current)+1]); };
+for (const field of [$("school"), $("filter")]) {
+    field.onchange = () => {
+        if (!canLeave()) { field.value = field.dataset.prior || ""; return; }
+        field.dataset.prior = field.value;
+        const visible = listed();
+        if (!visible.includes(current)) show(visible[0] || null);
+        else renderQueue();
+    };
+}
+$("photoState").onchange = byPhotoState;
+$("form").oninput = () => { dirty = true; };
+$("photo").onload = () => {
+    const {naturalWidth,naturalHeight} = $("photo");
+    if (naturalHeight) $("frame").style.setProperty("--aspect",naturalWidth/naturalHeight);
+    drawModel();
+};
+$("zoom").onclick = () => {
+    const enabled = $("frame").classList.toggle("zoom");
+    $("zoom").setAttribute("aria-pressed",String(enabled));
+};
+$("markWindow").onchange = renderMarks;
+for (const [button,line] of [["markC","c"],["markT","t"]]) $(button).onclick = () => {
+    markLine = markLine === line ? null : line;
+    renderMarks();
+};
+$("clearMarks").onclick = () => {
+    points[$("markWindow").value] = {};
+    dirty = true;
+    renderMarks();
+};
+$("photo").onclick = event => {
+    if (!markLine || saving || !$("photo").naturalWidth) return;
+    const channel = $("markWindow").value;
+    const ref = [...$("windows").children].find(row => row.dataset.channel === channel);
+    const visibilityValue = ref.querySelector('[data-field="'+markLine+'"]').value;
+    if (!["visible","weak"].includes(visibilityValue)) { info("请先将所标的线设为可见或弱线。",true); return; }
+    const rect = $("photo").getBoundingClientRect();
+    points[channel][markLine] = [(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height];
+    markLine = null;
+    dirty = true;
+    renderMarks();
+    info("已标记线位，保存三审后生效。");
+};
+async function send(path, data) {
+    const response = await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    return result;
+}
+$("form").onsubmit = async event => {
+    event.preventDefault();
+    if (saving) return;
+    const r = current;
+    const noCard = $("photoState").value === "no_card";
+    const channels = {};
+    if (!noCard) for (const box of $("windows").children) {
+        const ch = box.dataset.channel;
+        channels[ch] = Object.fromEntries([...box.querySelectorAll("select")].map(el => [el.dataset.field,el.value]));
+        if (Object.keys(points[ch] || {}).length) channels[ch].points = points[ch];
+        if (!channels[ch].c || !channels[ch].t || !channels[ch].verdict) {
+            box.open = true;
+            info("请填完每个检测窗的 C 线、T 线和照片判读。",true);
+            return;
+        }
+    }
+    const payload = {record_id:r.id, stage, confirmed:$("confirmed").checked,
+        version:stage === "third" ? r.third_version : r.second?.version || 0,
+        second_version:r.second?.version, basis:sessionStorage.getItem(seenKey(r.id)) || r[stage]?.basis === "compared" ? "compared" : "original",
+        photo:$("photoState").value, project_match:noCard ? null : $("match").value, channels,
+        issues:[...$("issues").querySelectorAll(":checked")].map(el=>el.value), reviewer:$("reviewer").value, note:$("note").value};
+    saving = true;
+    const controls = [...$("form").elements].filter(el => !el.disabled);
+    controls.forEach(el => { el.disabled = true; });
+    try {
+        const {revision: updatedRevision,...result} = await send("api/review",payload);
+        revision = updatedRevision;
+        Object.assign(r,result);
+        sessionStorage.setItem("acceptance-reviewer",payload.reviewer);
+        show(r,stage);
+    } catch (error) { info(error.message,true); }
+    finally {
+        saving = false;
+        controls.forEach(el => { el.disabled = false; });
+        $("match").disabled = $("photoState").value === "no_card";
+    }
+};
+$("seal").onclick = async () => {
+    if (!canLeave() || !confirm("封存当前批次的复核版本？")) return;
+    $("seal").disabled = true;
+    try {
+        const {id} = await send("api/seal",{revision});
+        sealId = id;
+        renderQueue();
+    } catch (error) { $("sealInfo").textContent = error.message; }
+    finally { $("seal").disabled = false; }
+};
+window.addEventListener("beforeunload",event => { if (dirty) { event.preventDefault(); event.returnValue = ""; } });
+fetch("api/cases").then(response => {
+    if (!response.ok) throw Error("无法打开三校复核清单");
+    return response.json();
+}).then(report => {
+    cases = report.rows;
+    revision = report.revision;
+    sealId = report.latest_seal;
+    show(cases.find(r => r.state === "pending") || cases.find(r => r.state === "third_pending") || cases[0]);
+}).catch(error => { $("progress").textContent = error.message; });
+</script>
+</body>
+</html>
