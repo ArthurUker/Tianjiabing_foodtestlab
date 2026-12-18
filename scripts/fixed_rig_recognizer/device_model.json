@@ -1,0 +1,92 @@
+{
+  "model_id": "foodtestlab-workstation-v3.3",
+  "name": "DQ-FS6 V3.3 Fusion 免螺丝拓竹 P2S 整块咬合版（230×112×180 · 19件 · 600视线0遮挡）",
+  "version": "3.3.0",
+  "enclosure_mm": {
+    "width": 230.0,
+    "depth": 112.0,
+    "height": 180.0,
+    "wall_thickness": 4.0,
+    "base_thickness": 6.0,
+    "lid_thickness": 6.0,
+    "interior_finish": "matte_dark_gray_anti_reflection",
+    "focal_plane_z_mm": 23.0
+  },
+  "unified_optical_chamber": {
+    "id": "unified_optical_chamber",
+    "name": "洗涤剂 + 12卡位胶体金共用单光学暗箱 (V3)",
+    "width_mm": 224.0,
+    "focal_plane_z_mm": 23.0,
+    "optics": {
+      "effective_fov_mm": { "width": 284.0, "height": 164.0, "aspect": "16:9" },
+      "safe_frame_mm": { "width": 256.0, "height": 144.0 },
+      "camera_mount": "independent_front_to_rear_bridge_open_u_slide",
+      "working_distance_mm": 100.0,
+      "working_distance_range_mm": [90.0, 110.0],
+      "lighting": "indirect_matte_white_cove_bounce_zero_direct_glare",
+      "resolution_1080p": { "width": 1920, "height": 1080, "px_per_mm": 6.76, "expected_membrane_width_px": [18.5, 20.0] },
+      "resolution_4k_recommended": { "width": 3840, "height": 2160, "px_per_mm": 13.52, "expected_membrane_width_px": [37.0, 40.0] },
+      "distortion_model": { "fx_norm": 1.0, "fy_norm": 1.0, "cx_norm": 0.5, "cy_norm": 0.5, "k1": -0.27, "k2": 0.0 }
+    },
+    "detergent_zone": {
+      "tube_spec": "1.5mL_conical_centrifuge_tube_41.2mm",
+      "tube_slots": [
+        { "slot_id": "D1", "y_mm": -28.0, "tilt_deg": 45.0, "hole_diameter_mm": 11.6, "roi_x_mm": -90.0, "liquid_focal_z_mm": 23.0 },
+        { "slot_id": "D2", "y_mm": 0.0,   "tilt_deg": 45.0, "hole_diameter_mm": 11.6, "roi_x_mm": -90.0, "liquid_focal_z_mm": 23.0 },
+        { "slot_id": "D3", "y_mm": 28.0,  "tilt_deg": 45.0, "hole_diameter_mm": 11.6, "roi_x_mm": -90.0, "liquid_focal_z_mm": 23.0 }
+      ],
+      "tip_z_mm": 15.575,
+      "recess_depth_mm": 17.575,
+      "cap_protrudes_left": true,
+      "white_diffuse_backing_plate": true
+    },
+    "light_baffle_divider": {
+      "width_mm": 3.5,
+      "top_z_mm": 22.0,
+      "finish": "matte_black"
+    },
+    "colloidal_zone": {
+      "width_mm": 182.0,
+      "card_insertion_mechanism": "flat_wall_chamfered_slots_with_internal_c_channel_slide_rails",
+      "total_slots": 12,
+      "triplex_slots": 4,
+      "single_slots": 8,
+      "center_stop_rib_mm": 8.0,
+      "triplex_card_mm": { "width": 40.0, "slot_width_mm": 40.5, "length": 70.0, "exposed_length_mm": 52.0, "external_well_margin_mm": 18.0, "z_mm": 23.0 },
+      "single_card_mm": { "width": 19.5, "slot_width_mm": 20.3, "length": 70.0, "exposed_length_mm": 52.0, "external_well_margin_mm": 18.0, "z_mm": 23.0 }
+    },
+    "calibration_plate": {
+      "mode": "drop_in_maintenance_plate",
+      "dimensions_mm": [178.0, 84.0, 2.5],
+      "levels_mg_l": [0, 0.05, 0.1, 0.2, 0.5, 1, 2],
+      "aruco_dict": "DICT_ARUCO_MIP_36h12"
+    }
+  },
+  "atp_module": {
+    "enabled_in_v1_prototype": false,
+    "reserved_side": "right",
+    "note": "第一版结构测试暂不集成 ATP 舱，右侧壳体预留 v2 扩展盲板接口"
+  },
+  "prototype_bench_calibration_1080p": {
+    "description": "对应 2026-12-04 开放台面 1920x1080 实拍原型（12卡全/遮挡验证用）",
+    "image_size": [1920, 1080],
+    "distortion": { "fx": 1920.0, "fy": 1920.0, "cx": 960.0, "cy": 540.0, "k1": -0.27 },
+    "y_mid_split": 514,
+    "top_row_y": [135, 514],
+    "bot_row_y": [514, 925],
+    "slots": [
+      { "slot_id": "T1", "row": "back", "card_type": "triplex", "expected_windows": 3, "mount_rotation_deg": 180, "x_range": [386, 717], "y_range": [135, 514] },
+      { "slot_id": "T2", "row": "back", "card_type": "triplex", "expected_windows": 3, "mount_rotation_deg": 180, "x_range": [717, 1027], "y_range": [135, 514] },
+      { "slot_id": "T3", "row": "back", "card_type": "triplex", "expected_windows": 3, "mount_rotation_deg": 180, "x_range": [1027, 1351], "y_range": [135, 514] },
+      { "slot_id": "T4", "row": "back", "card_type": "triplex", "expected_windows": 3, "mount_rotation_deg": 180, "x_range": [1351, 1670], "y_range": [135, 514] },
+      { "slot_id": "S1", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [375, 551], "y_range": [514, 925] },
+      { "slot_id": "S2", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [551, 721], "y_range": [514, 925] },
+      { "slot_id": "S3", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [721, 887], "y_range": [514, 925] },
+      { "slot_id": "S4", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [887, 1053], "y_range": [514, 925] },
+      { "slot_id": "S5", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [1053, 1227], "y_range": [514, 925] },
+      { "slot_id": "S6", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [1227, 1389], "y_range": [514, 925] },
+      { "slot_id": "S7", "row": "front", "card_type": "single", "card_type_note": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [1389, 1538], "y_range": [514, 925] },
+      { "slot_id": "S8", "row": "front", "card_type": "single", "expected_windows": 1, "mount_rotation_deg": 0, "x_range": [1538, 1715], "y_range": [514, 925] }
+    ]
+  }
+}
