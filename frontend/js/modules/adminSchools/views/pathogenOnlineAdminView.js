@@ -56,7 +56,7 @@ export function initPathogenOnlineAdminView({ API_BASE, authHeaders, notify }) {
 
     async function loadSchools() {
         try {
-            const resp = await fetch(`${API_BASE}/api/schools?includeDisabled=1`, { headers: authHeaders() });
+            const resp = await fetch(`${API_BASE}/api/admin/schools`, { headers: authHeaders() });
             const j = await resp.json().catch(() => ({}));
             const rows = Array.isArray(j.data) ? j.data : (Array.isArray(j.schools) ? j.schools : []);
             state.schools = rows.map((s) => ({

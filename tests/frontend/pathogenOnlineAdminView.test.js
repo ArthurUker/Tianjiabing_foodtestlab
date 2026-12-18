@@ -8,7 +8,7 @@ describe('pathogenOnlineAdminView', () => {
     beforeEach(() => {
         document.body.innerHTML = '<section id="adminViewPathogenOnline"></section>';
         global.fetch = jest.fn(async (url) => {
-            if (String(url).includes('/api/schools')) {
+            if (String(url).includes('/api/admin/schools')) {
                 return {
                     ok: true,
                     json: async () => ({ data: [{ code: 's1', name: '第一中学', status: 'active', pathogen_online_enabled: true }] }),
@@ -64,6 +64,7 @@ describe('pathogenOnlineAdminView', () => {
         });
         await new Promise((r) => setTimeout(r, 20));
         const html = document.getElementById('adminViewPathogenOnline').innerHTML;
+        expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/admin/schools'), expect.anything());
         expect(html).toContain('全平台通用联机密钥');
         expect(html).toContain('vhon_12345678');
         expect(html).toContain('VH-ON-01');
