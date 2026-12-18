@@ -64,6 +64,8 @@ function handleNavigation(target) {
     // 显示目标内容
     const targetSection = document.getElementById(target);
     if (targetSection) {
+        // 联机检测与病原体检测共用同一份检测记录列表：切页时搬迁列表块
+        UIHelper.syncSharedRecords(target);
         targetSection.classList.remove('hidden');
         // 切换到对应模块后，页面回到默认顶部（避免沿用上一模块的滚动位置）
         window.scrollTo({ top: 0, left: 0, behavior: 'auto' });

@@ -323,8 +323,14 @@
                 <button class="nav-btn w-full text-left px-4 py-2 rounded hover:bg-blue-700 flex items-center" data-target="lean-meat-test">
                     <i class="fas fa-drumstick-bite mr-3 w-5"></i>肉、蛋农残检测
                 </button>
-<button class="nav-btn w-full text-left px-4 py-2 rounded hover:bg-blue-700 flex items-center" data-target="pathogen-test">
+                <button class="nav-btn w-full text-left px-4 py-2 rounded hover:bg-blue-700 flex items-center" data-target="pathogen-test">
                     <i class="fas fa-virus mr-3 w-5"></i>病原体检测
+                </button>
+                <!-- 联机检测（2026-12-18）：独立一级菜单，与「病原体检测」数据同源（同一 TestRecord / 来源标签「设备」）。
+                     可见性由学校开关 school.pathogen_online_enabled 控制；不注册 MENU_ITEMS（与问题反馈同策略），
+                     关闭「病原体检测」菜单不影响本菜单显示 -->
+                <button class="nav-btn w-full text-left px-4 py-2 rounded hover:bg-blue-700 flex items-center hidden" data-target="pathogen-online-test">
+                    <i class="fas fa-satellite-dish mr-3 w-5"></i>联机检测
                 </button>
                 <button class="nav-btn w-full text-left px-4 py-2 rounded hover:bg-blue-700 flex items-center" data-target="frequency-report">
                     <i class="fas fa-chart-line mr-3 w-5"></i>检测频率与月报
@@ -691,76 +697,11 @@
                 <div class="glass p-6">
                     <div class="flex flex-wrap items-center justify-between gap-3 mb-4 border-b pb-2">
                         <h2 class="text-2xl font-bold" data-title-key="section_pathogen">食源性细菌/病毒检测</h2>
-                        <button id="openPathogenOnline" type="button" hidden class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">
-                            <i class="fas fa-plug mr-2" aria-hidden="true"></i>联机检测
-                        </button>
                     </div>
-                    <dialog id="pathogenOnlineDialog" aria-labelledby="pathogenOnlineTitle" class="m-auto w-full max-w-3xl max-h-[90vh] overflow-auto rounded-lg p-0 shadow-lg">
-                        <header class="flex items-center justify-between gap-3 border-b p-4">
-                            <h3 id="pathogenOnlineTitle" class="text-lg font-bold">联机检测</h3>
-                            <button type="button" data-online="close" class="border rounded px-3 py-1">关闭</button>
-                        </header>
-                        <div class="p-4 space-y-4">
-                            <div class="rounded border bg-gray-50 p-3 space-y-2">
-                                <div class="flex flex-wrap items-end gap-3">
-                                    <label class="text-sm flex-1">检测设备
-                                        <select data-online="devices" class="block w-full rounded border p-2 bg-white" aria-label="检测设备"></select>
-                                    </label>
-                                    <button data-online="retry" type="button" class="rounded border px-3 py-2 bg-white text-sm">刷新状态</button>
-                                </div>
-                                <p data-online="connection" class="text-sm font-medium" role="status">正在读取设备状态…</p>
-                                <p data-online="last-seen" class="text-xs text-gray-600"></p>
-                            </div>
-                            <form data-online="form" class="space-y-4">
-                                <section data-online="run" hidden class="rounded border border-blue-200 bg-blue-50 p-3 space-y-2">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <p data-online="run-status" class="font-semibold text-blue-800" role="status"></p>
-                                        <span data-online="percent" class="text-sm font-semibold text-blue-800"></span>
-                                    </div>
-                                    <p data-online="run-context" class="text-sm"></p>
-                                    <progress data-online="progress" aria-label="检测进度" class="block w-full" max="100"></progress>
-                                    <p data-online="timing" class="text-sm"></p>
-                                    <p data-online="result" class="text-sm"></p>
-                                    <button data-online="stop" type="button" class="rounded border border-red-300 px-4 py-2 text-red-700 disabled:opacity-50" hidden>中止</button>
-                                </section>
-                                <fieldset data-online="inputs" class="grid gap-3 sm:grid-cols-2">
-                                    <label class="text-sm">食堂／点位
-                                        <select name="canteen" required class="block w-full rounded border p-2 bg-white"></select>
-                                    </label>
-                                    <label class="text-sm">样本编号
-                                        <input name="sampleId" maxlength="64" required class="block w-full rounded border p-2">
-                                    </label>
-                                    <label class="text-sm">样本描述
-                                        <input name="sampleInfo" maxlength="150" required class="block w-full rounded border p-2">
-                                    </label>
-                                    <label class="text-sm">样本类型
-                                        <select name="sampleType" required class="block w-full rounded border p-2 bg-white"></select>
-                                    </label>
-                                    <label class="text-sm">检测员
-                                        <input name="inspector" maxlength="60" required class="block w-full rounded border p-2">
-                                    </label>
-                                    <label class="text-sm">芯片编号
-                                        <input name="chipNumber" maxlength="64" required class="block w-full rounded border p-2">
-                                    </label>
-                                    <fieldset class="sm:col-span-2 rounded border p-3">
-                                        <legend class="px-1 text-sm font-medium">检测项目</legend>
-                                        <p data-online="panel" class="text-sm text-gray-600">等待读取芯片型号</p>
-                                        <div data-online="projects" class="grid gap-2 sm:grid-cols-2 mt-2"></div>
-                                    </fieldset>
-                                    <label class="text-sm sm:col-span-2">备注
-                                        <textarea name="remarks" rows="2" maxlength="200" class="block w-full rounded border p-2"></textarea>
-                                    </label>
-                                </fieldset>
-                                <p data-online="message" class="text-sm text-red-700" role="status"></p>
-                                <div class="flex flex-wrap gap-3">
-                                    <button data-online="start" type="submit" class="rounded px-4 py-2 bg-blue-600 text-white disabled:opacity-50" disabled>开始检测</button>
-                                </div>
-                            </form>
-                        </div>
-                    </dialog>
                     <div class="bg-blue-50 border border-blue-200 p-4 rounded mb-4 text-sm text-blue-800">
                         <p>已接入检测设备（VirusHunter2.0B）自动采集的学校，设备检测结果将自动进入下方列表（来源标记为「设备」），无需手动操作。</p>
                         <p id="pathogenManualTip" class="mt-1">同时支持手动导入 Word 文档(.docx)格式的病原体检测数据报告。</p>
+                        <p class="mt-1">现场联机检测请从左侧菜单「联机检测」进入（结果写入同一份检测记录列表）。</p>
                     </div>
                     <!-- ═══ 芯片检测操作说明（2026-11-03，依据《食源性病原体检测芯片说明书 08-18》）═══
                          用原生 <details> 实现折叠，无额外 JS；默认展开一次，之后用户可收起。 -->
@@ -885,7 +826,83 @@
                         if (_pmTip) _pmTip.setAttribute('hidden', '');
                     }
                     </script>
-                    <div class="glass-table-wrap"><table class="glass-table"><thead><tr><th>日期</th><th>食堂</th><th>类型</th><th>阳性项</th><th>风险</th><th>检测员</th><th>操作</th></tr></thead><tbody id="pathogenRecords"></tbody></table></div>
+                    <!-- 检测记录列表（联机检测与病原体检测共用同一份 DOM/数据）：切换菜单时整体搬迁本块，不复制数据 -->
+                    <div id="pathogenRecordsHostPathogen">
+                        <div id="pathogenRecordsSection">
+                            <div class="glass-table-wrap"><table class="glass-table"><thead><tr><th>日期</th><th>食堂</th><th>类型</th><th>阳性项</th><th>风险</th><th>检测员</th><th>操作</th></tr></thead><tbody id="pathogenRecords"></tbody></table></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 6.1 联机检测（2026-12-18：独立一级菜单；录入样本后点击开始 → 设备运行状态/进度/结果，
+                 数据与「病原体检测」同表（TestRecord）同来源标签（设备），记录列表为同一份 DOM 共享呈现）-->
+            <div id="pathogen-online-test" class="content-section hidden">
+                <div class="glass p-6">
+                    <div class="flex flex-wrap items-center justify-between gap-3 mb-4 border-b pb-2">
+                        <div>
+                            <h2 class="text-2xl font-bold">联机检测</h2>
+                            <p class="text-xs text-gray-500 mt-1">在下方填写样本信息并点击「开始检测」，现场 VirusHunter 工作站自动运行并回传结果；检测记录与「病原体检测」为同一份数据（来源标记「设备」），不另起一套。</p>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                        <div class="rounded border bg-gray-50 p-4 space-y-3">
+                            <div class="flex flex-wrap items-end gap-3">
+                                <label class="text-sm flex-1">检测设备
+                                    <select data-online="devices" class="block w-full rounded border p-2 bg-white mt-1" aria-label="检测设备"></select>
+                                </label>
+                                <button data-online="retry" type="button" class="rounded border px-3 py-2 bg-white text-sm">刷新状态</button>
+                            </div>
+                            <p data-online="connection" class="text-sm font-medium" role="status">正在读取设备状态…</p>
+                            <p data-online="last-seen" class="text-xs text-gray-600"></p>
+                            <section data-online="run" hidden class="rounded border border-blue-200 bg-blue-50 p-3 space-y-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <p data-online="run-status" class="font-semibold text-blue-800" role="status"></p>
+                                    <span data-online="percent" class="text-sm font-semibold text-blue-800"></span>
+                                </div>
+                                <p data-online="run-context" class="text-sm"></p>
+                                <progress data-online="progress" aria-label="检测进度" class="block w-full" max="100"></progress>
+                                <p data-online="timing" class="text-sm"></p>
+                                <p data-online="result" class="text-sm"></p>
+                                <button data-online="stop" type="button" class="rounded border border-red-300 px-4 py-2 text-red-700 disabled:opacity-50" hidden>中止</button>
+                            </section>
+                        </div>
+                        <form data-online="form" class="rounded border p-4 space-y-3">
+                            <fieldset data-online="inputs" class="grid gap-3 sm:grid-cols-2">
+                                <label class="text-sm">食堂／点位
+                                    <select name="canteen" required class="block w-full rounded border p-2 bg-white"></select>
+                                </label>
+                                <label class="text-sm">样本编号
+                                    <input name="sampleId" maxlength="64" required class="block w-full rounded border p-2">
+                                </label>
+                                <label class="text-sm">样本描述
+                                    <input name="sampleInfo" maxlength="150" required class="block w-full rounded border p-2">
+                                </label>
+                                <label class="text-sm">样本类型
+                                    <select name="sampleType" required class="block w-full rounded border p-2 bg-white"></select>
+                                </label>
+                                <label class="text-sm">检测员
+                                    <input name="inspector" maxlength="60" required class="block w-full rounded border p-2">
+                                </label>
+                                <label class="text-sm">芯片编号
+                                    <input name="chipNumber" maxlength="64" required class="block w-full rounded border p-2">
+                                </label>
+                                <fieldset class="sm:col-span-2 rounded border p-3">
+                                    <legend class="px-1 text-sm font-medium">检测项目</legend>
+                                    <p data-online="panel" class="text-sm text-gray-600">等待读取芯片型号</p>
+                                    <div data-online="projects" class="grid gap-2 sm:grid-cols-2 mt-2"></div>
+                                </fieldset>
+                                <label class="text-sm sm:col-span-2">备注
+                                    <textarea name="remarks" rows="2" maxlength="200" class="block w-full rounded border p-2"></textarea>
+                                </label>
+                            </fieldset>
+                            <p data-online="message" class="text-sm text-red-700" role="status"></p>
+                            <div class="flex flex-wrap gap-3">
+                                <button data-online="start" type="submit" class="rounded px-4 py-2 bg-blue-600 text-white disabled:opacity-50" disabled>开始检测</button>
+                            </div>
+                        </form>
+                    </div>
+                    <div id="pathogenOnlineRecordsHost"></div>
                 </div>
             </div>
 

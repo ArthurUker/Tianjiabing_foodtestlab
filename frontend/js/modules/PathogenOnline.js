@@ -26,6 +26,7 @@ const RUN = {
 };
 const ACTIVE = new Set(['queued', 'starting', 'running', 'cancel_requested', 'reset_pending', 'awaiting_result']);
 const STOPPABLE = new Set(['queued', 'starting', 'running']);
+const TARGET = 'pathogen-online-test';
 
 async function request(path, method = 'GET', body) {
     const token = authService.getToken();
@@ -64,11 +65,10 @@ function duration(seconds) {
 }
 
 export function initPathogenOnline({ signal, onCompleted }) {
-    const dialog = document.getElementById('pathogenOnlineDialog');
-    const entry = document.getElementById('openPathogenOnline');
-    if (!dialog || !entry) return;
-    entry.hidden = true;
-    const el = (part) => dialog.querySelector(`[data-online="${part}"]`);
+    const section = document.getElementById(TARGET);
+    const menu = document.querySelector(`[data-target="${TARGET}"]`);
+    if (!section || !menu) return;
+    const el = (part) => section.querySelector(`[data-online="${part}"]`);
     const deviceSelect = el('devices');
     const form = el('form');
     const projects = el('projects');
@@ -76,6 +76,7 @@ export function initPathogenOnline({ signal, onCompleted }) {
     const canWrite = () => permissionService.hasPermission('records:create');
     const active = () => devices.find((device) => device.id === deviceSelect.value);
     const endpoint = (device) => `/devices/${encodeURIComponent(device.id)}`;
+    const visible = () => !section.classList.contains('hidden');
     let devices = [];
     let online = false;
     let polling = false;
@@ -88,6 +89,15 @@ export function initPathogenOnline({ signal, onCompleted }) {
     let catalog = '';
     let autoChip = '';
     const completed = new Set();
+
+    // 菜单可见性 = 学校开关（school.pathogen_online_enabled）；关闭时撤回入口并退回看板
+    function setAvailable(enabled) {
+        menu.classList.toggle('hidden', !enabled);
+        if (enabled || !visible()) return;
+        section.classList.add('hidden');
+        const fallback = document.querySelector('.nav-btn[data-target="dashboard"]');
+        if (fallback) fallback.click();
+    }
 
     function formData() {
         return {
@@ -193,7 +203,7 @@ export function initPathogenOnline({ signal, onCompleted }) {
     }
 
     async function refresh() {
-        if (!dialog.open || polling || signal.aborted) return;
+        if (!visible() || polling || signal.aborted) return;
         polling = true;
         try {
             const data = await request('/devices');
@@ -208,58 +218,48 @@ export function initPathogenOnline({ signal, onCompleted }) {
                 el('message').textContent = '';
             }
         } catch (error) {
-            if (error.status === 401 || error.status === 403) {
-                entry.hidden = true;
-                dialog.close();
-            }
+            if (error.status === 401 || error.status === 403) setAvailable(false);
             online = false;
             connectionError = error.message;
         } finally {
             polling = false;
-            if (dialog.open && !signal.aborted) render();
+            if (visible() && !signal.aborted) render();
         }
     }
 
-    function listen(target, event, handler) {
-        target.addEventListener(event, handler, { signal });
+    function listen(target, event, handler, options) {
+        target.addEventListener(event, handler, { signal, ...(options || {}) });
     }
 
     async function refreshAvailability() {
-        if (dialog.open || signal.aborted) return;
+        if (signal.aborted) return;
         try {
             const { enabled } = await request('/availability');
-            if (!signal.aborted) entry.hidden = enabled !== true;
+            if (!signal.aborted) setAvailable(enabled === true);
         } catch {
-            if (!signal.aborted) entry.hidden = true;
+            if (!signal.aborted) setAvailable(false);
         }
     }
 
-    listen(window, 'focus', refreshAvailability);
+    listen(window, 'focus', () => { void refreshAvailability(); });
     void refreshAvailability();
-    listen(entry, 'click', () => {
-        if (entry.hidden || dialog.open) return;
-        dialog.showModal();
-        field('inspector').value ||= authService.getUser()?.username || '';
-        render();
-        refresh();
-        pollTimer = setInterval(refresh, 2500);
+    // UIHelper.setupNavigation 的按钮监听负责切换 section 显隐；等它执行完再拉取数据并启动轮询
+    listen(menu, 'click', () => {
+        setTimeout(() => {
+            if (!visible() || signal.aborted) return;
+            field('inspector').value ||= authService.getUser()?.username || '';
+            render();
+            void refresh();
+            if (!pollTimer) pollTimer = setInterval(refresh, 2500);
+        }, 0);
     });
-    listen(el('close'), 'click', () => dialog.close());
-    listen(dialog, 'close', () => {
-        clearInterval(pollTimer);
-        clearTimeout(draftTimer);
-    });
-    signal.addEventListener('abort', () => {
-        clearInterval(pollTimer);
-        clearTimeout(draftTimer);
-        if (dialog.open) dialog.close();
-    }, { once: true });
     listen(deviceSelect, 'change', () => {
         clearTimeout(draftTimer);
         el('message').textContent = '';
         render();
     });
     listen(form, 'input', () => {
+        if (!visible()) return;
         render();
         const device = active();
         if (!canWrite() || !device || !online || ACTIVE.has(device.run?.status)) return;
@@ -267,11 +267,11 @@ export function initPathogenOnline({ signal, onCompleted }) {
         const draft = formData();
         draftTimer = setTimeout(() => {
             draftWrite = draftWrite.then(async () => {
-                if (!dialog.open || active()?.id !== device.id || submitting || ACTIVE.has(active()?.run?.status)) return;
+                if (!visible() || active()?.id !== device.id || submitting || ACTIVE.has(active()?.run?.status)) return;
                 try {
                     await request(`${endpoint(device)}/draft`, 'PUT', draft);
                 } catch (error) {
-                    if (dialog.open && active()?.id === device.id) el('message').textContent = `参数同步失败：${error.message}`;
+                    if (visible() && active()?.id === device.id) el('message').textContent = `参数同步失败：${error.message}`;
                 }
             });
         }, 450);
@@ -331,4 +331,8 @@ export function initPathogenOnline({ signal, onCompleted }) {
             await refresh();
         }
     });
+    signal.addEventListener('abort', () => {
+        clearInterval(pollTimer);
+        clearTimeout(draftTimer);
+    }, { once: true });
 }

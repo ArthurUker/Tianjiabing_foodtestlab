@@ -43,6 +43,8 @@ export class UIHelper {
                 // 显示目标内容区域
                 const targetSection = document.getElementById(targetId);
                 if (targetSection) {
+                    // 联机检测与病原体检测共用同一份记录列表：切页时搬迁列表块（不复制数据）
+                    UIHelper.syncSharedRecords(targetId);
                     targetSection.classList.remove('hidden');
                     // 切换到对应模块后，页面回到默认顶部
                     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
@@ -54,5 +56,18 @@ export class UIHelper {
         });
         
         console.log('✅ UIHelper.setupNavigation() - 导航设置完成');
+    }
+
+    /**
+     * 联机检测与病原体检测共用同一份检测记录列表（同源数据/同表渲染，不复制 DOM 与状态）。
+     * 切到其中任一页时，把 #pathogenRecordsSection 搬到该页的挂载点，保证 id/事件监听/分页状态唯一。
+     */
+    static syncSharedRecords(targetId) {
+        if (targetId !== 'pathogen-test' && targetId !== 'pathogen-online-test') return;
+        const records = document.getElementById('pathogenRecordsSection');
+        const host = targetId === 'pathogen-online-test'
+            ? document.getElementById('pathogenOnlineRecordsHost')
+            : document.getElementById('pathogenRecordsHostPathogen');
+        if (records && host && records.parentNode !== host) host.appendChild(records);
     }
 }
