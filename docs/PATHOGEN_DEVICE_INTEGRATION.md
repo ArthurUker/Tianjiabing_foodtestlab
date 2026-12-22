@@ -408,6 +408,8 @@ public.PathogenDevice（权威副本，prisma migrate 管理；应用层只用�
 
 ## 联机检测 · 看板与现场工作站接口
 
+> 守护程序（Device Agent）与检测软件的双接口设计、学校绑定、远程启停、自动恢复及钉钉通知的需求整理见 [`PATHOGEN_DEVICE_AGENT_V0.2.md`](./PATHOGEN_DEVICE_AGENT_V0.2.md)。
+
 现场 VirusHunter 版本的控制接口及实机联调待确认。
 
 ### 运行方式
