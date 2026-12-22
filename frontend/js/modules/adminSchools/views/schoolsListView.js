@@ -9,6 +9,60 @@ import { adminFetch } from '../context.js';
 let gotoDetail = () => {};
 let switchSchoolsSubview = () => {};
 
+// 学校列表「守护程序 / 检测软件」状态列（Device Agent V0.2）：按学校聚合展示
+const AGENT_STATUS_LABEL = {
+    online: ['在线', 'bg-emerald-50 text-emerald-700'],
+    abnormal: ['连接异常', 'bg-amber-50 text-amber-700'],
+    offline: ['离线', 'bg-red-50 text-red-700'],
+    never_seen: ['未上线', 'bg-gray-100 text-gray-600'],
+};
+const SOFTWARE_STATUS_LABEL = {
+    running: ['正常', 'bg-emerald-50 text-emerald-700'],
+    starting: ['启动中', 'bg-blue-50 text-blue-700'],
+    restarting: ['重启中', 'bg-blue-50 text-blue-700'],
+    stopped: ['主动关闭', 'bg-gray-100 text-gray-600'],
+    crashed: ['异常退出', 'bg-red-50 text-red-700'],
+    unresponsive: ['卡死无响应', 'bg-orange-50 text-orange-700'],
+    unknown: ['未知', 'bg-gray-100 text-gray-500'],
+};
+let agentItemsBySchool = new Map();
+
+function setAgentItems(items) {
+    const map = new Map();
+    for (const item of Array.isArray(items) ? items : []) {
+        const code = item?.school?.code;
+        if (!code) continue;
+        if (!map.has(code)) map.set(code, []);
+        map.get(code).push(item);
+    }
+    agentItemsBySchool = map;
+}
+
+function renderAgentStatusCell(code) {
+    const items = agentItemsBySchool.get(code) || [];
+    if (!items.length) return '<span class="text-xs text-gray-400">未绑定</span>';
+    // 聚合口径：任一在线=在线；无在线但有异常=连接异常；全部离线=离线；否则未上线
+    const statuses = items.map((a) => a.agent_status || 'never_seen');
+    let key = statuses.includes('online') ? 'online'
+        : statuses.includes('abnormal') ? 'abnormal'
+            : statuses.includes('offline') ? 'offline' : 'never_seen';
+    const [label, cls] = AGENT_STATUS_LABEL[key] || AGENT_STATUS_LABEL.never_seen;
+    const disabled = items.every((a) => a.status === 'disabled');
+    const title = items.map((a) => `${a.agent_id}${a.hostname ? `（${a.hostname}）` : ''}: ${(AGENT_STATUS_LABEL[a.agent_status] || [a.agent_status])[0]}`).join('\n');
+    if (disabled) return '<span class="px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-500" title="已注销">已注销</span>';
+    return `<span class="px-2 py-0.5 rounded-full text-xs ${cls}" title="${escapeHtml(title)}">● ${label}</span>`;
+}
+
+function renderSoftwareStatusCell(code) {
+    const items = (agentItemsBySchool.get(code) || []).filter((a) => a.status !== 'disabled');
+    if (!items.length) return '<span class="text-xs text-gray-400">—</span>';
+    const pick = items.find((a) => a.agent_status === 'online') || items[0];
+    const sw = pick.software || {};
+    const [label, cls] = SOFTWARE_STATUS_LABEL[sw.status] || SOFTWARE_STATUS_LABEL.unknown;
+    const maintenance = pick.maintenance_mode === true;
+    return `<span class="px-2 py-0.5 rounded-full text-xs ${cls}" title="状态 ${sw.status || 'unknown'} · desired=${sw.desired_state || '—'}">● ${label}</span>${maintenance ? '<span class="ml-1 px-1.5 py-0.5 rounded-full text-xs bg-orange-50 text-orange-700" title="维护模式">维护</span>' : ''}`;
+}
+
 export function initSchoolsListView({ openDetail, switchSchoolsSubview: sw }) {
     gotoDetail = openDetail;
     switchSchoolsSubview = sw;
@@ -96,15 +150,24 @@ function showManualCopyDialog(url) {
 
 export async function loadSchools() {
     const tbody = document.getElementById('schoolTbody');
-    tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-gray-400">加载中...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" class="text-center py-4 text-gray-400">加载中...</td></tr>';
     try {
-        const resp = await adminFetch('/api/admin/schools');
+        const [resp, agentsResp] = await Promise.all([
+            adminFetch('/api/admin/schools'),
+            adminFetch('/api/admin/device-agents?limit=100').catch(() => null),
+        ]);
         const json = await resp.json();
         if (!resp.ok) throw new Error(json.error || '加载失败');
         state.allSchools = json.data || [];
+        if (agentsResp) {
+            const agentsJson = await agentsResp.json().catch(() => ({}));
+            setAgentItems(agentsResp.ok ? (agentsJson.items || []) : []);
+        } else {
+            setAgentItems([]);
+        }
         renderSchools();
     } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-red-500">${escapeHtml(e.message)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="text-center py-4 text-red-500">${escapeHtml(e.message)}</td></tr>`;
     }
 }
 
@@ -115,7 +178,7 @@ function renderSchools() {
         ? state.allSchools.filter(s => (s.code || '').toLowerCase().includes(keyword) || (s.name || '').toLowerCase().includes(keyword))
         : state.allSchools;
     if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-gray-400">暂无学校</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" class="text-center py-4 text-gray-400">暂无学校</td></tr>';
         return;
     }
     tbody.innerHTML = filtered.map(s => `
@@ -127,6 +190,8 @@ function renderSchools() {
             <td>${s.logo_url ? `<img src="${escapeHtml(s.logo_url)}" alt="logo" class="w-7 h-7 object-contain rounded">` : '<i class="fas fa-school text-gray-300"></i>'}</td>
             <td class="text-xs text-gray-500">${s.created_at ? new Date(s.created_at).toLocaleDateString() : ''}</td>
             <td><div class="flex items-center gap-1"><a href="${escapeHtml(schoolLoginUrl(s.code))}" target="_blank" rel="noopener" class="text-xs text-blue-600 hover:text-blue-800 hover:underline break-all max-w-[200px] truncate" title="${escapeHtml(schoolLoginUrl(s.code))}（点击新窗口打开）">${escapeHtml(schoolLoginUrl(s.code))}</a><button class="btn-copy-login flex-shrink-0 px-1.5 py-0.5 text-xs bg-gray-100 hover:bg-blue-100 text-gray-500 hover:text-blue-700 rounded transition" data-url="${escapeHtml(schoolLoginUrl(s.code))}" title="复制登录地址（请用无痕窗口打开）"><i class="fas fa-copy"></i></button></div></td>
+            <td class="whitespace-nowrap">${renderAgentStatusCell(s.code)}</td>
+            <td class="whitespace-nowrap">${renderSoftwareStatusCell(s.code)}</td>
             <td><div class="flex items-center gap-1">
                 <button class="px-2 py-1 text-xs bg-emerald-50 text-emerald-700 rounded hover:bg-emerald-100 transition btn-preview-school" data-code="${escapeHtml(s.code)}" title="在超管界面预览该校租户网页（iframe）"><i class="fas fa-eye mr-1"></i>预览</button>
                 <button class="px-2 py-1 text-xs bg-blue-50 text-blue-700 rounded hover:bg-blue-100 transition btn-manage" data-code="${escapeHtml(s.code)}"><i class="fas fa-cog mr-1"></i>管理</button>

@@ -207,6 +207,124 @@ describe('pathogenOnline (独立一级菜单 / 图形化)', () => {
         expect(document.querySelector('[data-online="graph-hint"]').textContent).toContain('检测完成');
     });
 
+    test('工作站离线点开始 → 先经 Agent 唤醒，设备心跳就绪后自动创建任务', async () => {
+        let ready = false;
+        let createdRun = null;
+        const calls = [];
+        global.fetch = jest.fn(async (url, opts = {}) => {
+            const u = String(url);
+            const method = opts.method || 'GET';
+            calls.push({ u, method, body: opts.body ? JSON.parse(opts.body) : null });
+            const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+            if (u.includes('/availability')) return ok({ enabled: true });
+            if (u.includes('/wake-agent') && method === 'POST') {
+                return ok({ ready: false, waking: true, command_id: 'cmd_wake_1', message: '正在唤醒检测软件，等待设备就绪后自动开始' });
+            }
+            if (u.includes('/wake-status')) {
+                ready = true;
+                return ok({ ready: true, state: 'ready', message: '检测软件已就绪，正在开始检测' });
+            }
+            if (u.endsWith('/api/pathogen-online/devices')) {
+                const station = ready
+                    ? { state: 'ready', chipNumber: 'CHIP-1', panel: '8', selectable: true, projects: [{ id: 'p1', name: '沙门氏菌' }] }
+                    : { state: 'offline' };
+                return ok({
+                    devices: [{
+                        id: 'd1', deviceNo: 'VH-02', name: '联机设备1', lastSeenAt: new Date().toISOString(),
+                        station, guard: { installed: true, agent_status: 'online', software_status: 'running', desired_state: 'running', maintenance_mode: false, can_wake: true },
+                        run: createdRun,
+                    }],
+                    canteens: ['一食堂'], sampleTypes: ['食品样本'],
+                });
+            }
+            if (u.includes('/runs') && method === 'POST') {
+                const body = JSON.parse(opts.body);
+                createdRun = {
+                    id: body.id, status: 'queued',
+                    parameters: {
+                        canteen: '一食堂', sampleId: 'S-1', sampleInfo: '描述', sampleType: '食品样本',
+                        inspector: 'tester', chipNumber: 'CHIP-1', panel: '8',
+                        projects: [{ id: 'p1', name: '沙门氏菌' }],
+                    },
+                    progress: null, receipt: null,
+                };
+                return ok({ run: createdRun });
+            }
+            return ok({ accepted: true });
+        });
+        initPathogenOnline({ signal: controller.signal, onCompleted: jest.fn() });
+        await flush();
+        document.querySelector('[data-target="pathogen-online-test"]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flush(40);
+
+        document.querySelector('[name="canteen"]').value = '一食堂';
+        document.querySelector('[name="sampleId"]').value = 'S-1';
+        document.querySelector('[name="sampleInfo"]').value = '描述';
+        document.querySelector('[name="sampleType"]').value = '食品样本';
+        document.querySelector('[name="inspector"]').value = 'tester';
+        document.querySelector('[name="chipNumber"]').value = 'CHIP-1';
+        const form = document.querySelector('[data-online="form"]');
+        form.dispatchEvent(new Event('input', { bubbles: true }));
+        await flush();
+        const start = document.querySelector('[data-online="start"]');
+        expect(start.disabled).toBe(false);
+
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await flush(80);
+
+        expect(calls.some((c) => c.u.includes('/wake-agent') && c.method === 'POST')).toBe(true);
+        expect(calls.some((c) => c.u.includes('/wake-status'))).toBe(true);
+        const runPost = calls.find((c) => c.u.includes('/runs') && c.method === 'POST');
+        expect(runPost).toBeTruthy();
+        expect(runPost.body.projectIds).toEqual(['p1']);
+        expect(document.querySelector('[data-online="run-status"]').textContent).toBe('开始指令已提交，等待工作站领取');
+    });
+
+    test('唤醒后设备未启动/未上报运行心跳 → 页面提示问题，不创建无效任务', async () => {
+        const calls = [];
+        global.fetch = jest.fn(async (url, opts = {}) => {
+            const u = String(url);
+            const method = opts.method || 'GET';
+            calls.push({ u, method });
+            const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+            if (u.includes('/availability')) return ok({ enabled: true });
+            if (u.includes('/wake-agent') && method === 'POST') {
+                return ok({ ready: false, waking: true, command_id: 'cmd_wake_2', message: '正在唤醒检测软件，等待设备就绪后自动开始' });
+            }
+            if (u.includes('/wake-status')) {
+                return ok({ ready: false, state: 'timeout', message: '检测软件未能启动：等待 60 秒仍未收到检测软件运行心跳（已插入芯片但设备未启动），请检查现场设备' });
+            }
+            if (u.endsWith('/api/pathogen-online/devices')) {
+                return ok({
+                    devices: [{
+                        id: 'd1', deviceNo: 'VH-02', name: '联机设备1', lastSeenAt: new Date().toISOString(),
+                        station: { state: 'offline' },
+                        guard: { installed: true, agent_status: 'online', can_wake: true }, run: null,
+                    }],
+                    canteens: ['一食堂'], sampleTypes: ['食品样本'],
+                });
+            }
+            return ok({ accepted: true });
+        });
+        initPathogenOnline({ signal: controller.signal, onCompleted: jest.fn() });
+        await flush();
+        document.querySelector('[data-target="pathogen-online-test"]').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flush(40);
+        document.querySelector('[name="canteen"]').value = '一食堂';
+        document.querySelector('[name="sampleId"]').value = 'S-1';
+        document.querySelector('[name="sampleInfo"]').value = '描述';
+        document.querySelector('[name="sampleType"]').value = '食品样本';
+        document.querySelector('[name="inspector"]').value = 'tester';
+        document.querySelector('[name="chipNumber"]').value = 'CHIP-1';
+        const form = document.querySelector('[data-online="form"]');
+        form.dispatchEvent(new Event('input', { bubbles: true }));
+        await flush();
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await flush(80);
+        expect(document.querySelector('[data-online="message"]').textContent).toContain('检测软件未能启动');
+        expect(calls.some((c) => c.u.includes('/runs') && c.method === 'POST')).toBe(false);
+    });
+
     test('availability 关闭 → 菜单保持隐藏且不拉取设备', async () => {
         const fetchMock = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ enabled: false }) }));
         global.fetch = fetchMock;

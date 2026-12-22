@@ -290,6 +290,8 @@ export function initPathogenOnline({ signal, onCompleted }) {
     let polling = false;
     let connectionError = '';
     let submitting = false;
+    let waking = false;
+    let wakeTimer = null;
     let pending = null;
     let pollTimer;
     let liveTimer;
@@ -553,13 +555,20 @@ export function initPathogenOnline({ signal, onCompleted }) {
         renderProjects(device);
         const retryPending = !!pending && pending.deviceId === device?.id;
         const chipMatches = ready && field('chipNumber').value.trim() === station.chipNumber;
+        // 工作站离线 / 上位机未运行时，允许先唤醒（Agent 下发 WAKE_SOFTWARE，等设备心跳就绪后再入队）
+        const wakeable = ['offline', 'unregistered', 'host_not_running'].includes(station?.state);
+        const requiredFilled = ['canteen', 'sampleId', 'sampleInfo', 'sampleType', 'inspector', 'chipNumber']
+            .every((name) => String(field(name)?.value || '').trim() !== '');
+        const hasProjects = !!projects.querySelector('input:checked');
+        const canStartNow = ready && chipMatches && hasProjects && !running;
+        const canWakeStart = operator && online && wakeable && requiredFilled && !running;
         el('inputs').disabled = !operator || !device || running || submitting || retryPending;
         el('inputs').classList.toggle('hidden', running);
         // If the browser timed out, repeat the same command ID and frozen parameters.
         el('start').textContent = retryPending ? '确认或重试上次开始' : '开始检测';
         el('start').hidden = running && !retryPending;
         el('start').disabled = !operator || !device || submitting || !online ||
-            (!retryPending && (!chipMatches || running || !projects.querySelector('input:checked')));
+            (!retryPending && !canStartNow && !canWakeStart);
         el('stop').hidden = !operator || !STOPPABLE.has(run?.status);
         el('stop').disabled = !online || submitting;
         el('retry').disabled = submitting;
@@ -667,6 +676,52 @@ export function initPathogenOnline({ signal, onCompleted }) {
             el('message').textContent = error.message;
         }
     });
+    function setMessage(text, tone = 'error') {
+        const node = el('message');
+        node.textContent = text || '';
+        node.classList.toggle('text-red-700', tone === 'error');
+        node.classList.toggle('text-blue-700', tone === 'info');
+    }
+
+    function stopWakeTimer() {
+        if (wakeTimer) {
+            clearTimeout(wakeTimer);
+            wakeTimer = null;
+        }
+    }
+
+    /**
+     * 看板开始流程（V0.2 评审确认）：
+     *   工作站离线 / 上位机未运行时，先经 Agent 下发 WAKE_SOFTWARE，
+     *   等设备确实唤醒并上报心跳就绪（接口一 heartbeat ready + 软件 running）后自动创建入队任务；
+     *   超时或启动失败则提示原因并上报事件，不创建无效任务。
+     */
+    function waitUntilWakeReady(device, commandId) {
+        return new Promise((resolve, reject) => {
+            const startedAt = Date.now();
+            const maxWaitMs = 90_000;
+            const tick = async () => {
+                if (signal.aborted) return reject(new Error('已取消'));
+                if (Date.now() - startedAt > maxWaitMs) return reject(new Error('检测软件未能启动：等待超时，请检查现场设备'));
+                try {
+                    const data = await request(`${endpoint(device)}/wake-status?command_id=${encodeURIComponent(commandId)}`, 'GET');
+                    if (data.ready) {
+                        setMessage('', 'info');
+                        return resolve(data);
+                    }
+                    if (data.state === 'failed' || data.state === 'timeout') {
+                        return reject(new Error(data.message || '检测软件未能启动，请检查现场设备'));
+                    }
+                    setMessage(`${data.message || '正在唤醒检测软件，等待设备就绪后自动开始'}${data.remaining_seconds != null ? `（剩余 ${data.remaining_seconds} 秒）` : ''}`, 'info');
+                    wakeTimer = setTimeout(tick, 2000);
+                } catch (error) {
+                    reject(error);
+                }
+            };
+            tick();
+        });
+    }
+
     listen(form, 'submit', async (event) => {
         event.preventDefault();
         const device = active();
@@ -675,9 +730,26 @@ export function initPathogenOnline({ signal, onCompleted }) {
         const job = pending;
         clearTimeout(draftTimer);
         submitting = true;
+        el('message').classList.remove('text-blue-700');
+        el('message').classList.add('text-red-700');
         el('message').textContent = '';
         render();
         try {
+            const stationState = device.station?.state;
+            if (canWrite() && ['offline', 'unregistered', 'host_not_running'].includes(stationState)) {
+                const wake = await request(`${endpoint(device)}/wake-agent`, 'POST', {});
+                if (!wake.ready) {
+                    waking = true;
+                    pending = job;
+                    setMessage(wake.message || '正在唤醒检测软件，等待设备就绪后自动开始', 'info');
+                    render();
+                    await waitUntilWakeReady(device, wake.command_id);
+                    waking = false;
+                    // 设备就绪后刷新设备台账（芯片/检测项目），按同一 run id 重新取当前表单参数入队
+                    await refresh();
+                    job.body = { ...job.body, ...formData(), id: job.body.id };
+                }
+            }
             const { run } = await request(`${endpoint(device)}/runs`, 'POST', job.body);
             device.run = run;
             pending = null;
@@ -687,8 +759,10 @@ export function initPathogenOnline({ signal, onCompleted }) {
             resultError = '';
         } catch (error) {
             if (error.status && error.status < 500 && error.status !== 429) pending = null;
-            el('message').textContent = error.message;
+            setMessage(error.message);
         } finally {
+            waking = false;
+            stopWakeTimer();
             submitting = false;
             render();
             await refresh();
@@ -718,5 +792,6 @@ export function initPathogenOnline({ signal, onCompleted }) {
         clearInterval(pollTimer);
         clearInterval(liveTimer);
         clearTimeout(draftTimer);
+        clearTimeout(wakeTimer);
     }, { once: true });
 }

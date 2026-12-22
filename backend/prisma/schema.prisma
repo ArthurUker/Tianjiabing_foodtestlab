@@ -803,3 +803,140 @@ model PathogenOnlineRun {
 
   @@index([binding_id, created_at])
 }
+
+// ========== Device Agent 设备守护与远程管理（V0.2，2026-12-22，public 权威副本 + 租户空表对齐）==========
+// 设计依据：docs/PATHOGEN_DEVICE_AGENT_V0.2.md §6（评审已确认）。
+// ⚠️ Agent 绑定「学校」而不是检测设备编号：所有模型均无 device_no 依赖、无跨表外键；
+//    读写一律用基础 prisma 单例（public），绝不用 req.db。
+// ⚠️ @scope: both 迁移（20261222120000_device_agent_tables）：public 落权威表，各租户同名空表仅结构对齐。
+
+model DeviceAgent {
+  id               String    @id
+  school_id        String
+  school_code      String
+  name             String?
+  hostname         String?
+  agent_version    String?
+  os_version       String?
+  os_arch          String?
+  key_hash         String    @unique
+  key_prefix       String
+  key_last4        String
+  binding_version  Int       @default(1)
+  status           String    @default("active") // active / disabled
+  registered_by    String?
+  disabled_at      DateTime?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  @@index([school_id])
+  @@index([school_code])
+  @@index([status])
+}
+
+model DeviceAgentBinding {
+  id                     String    @id @default(cuid())
+  agent_id               String
+  action                 String    // register / rebind / admin_rebind
+  from_school_id         String?
+  from_school_code       String?
+  to_school_id           String
+  to_school_code         String
+  binding_version        Int
+  authorization_code_id  String?
+  operated_by            String?
+  reason                 String?
+  created_at             DateTime  @default(now())
+
+  @@unique([agent_id, binding_version])
+  @@index([agent_id, created_at])
+}
+
+model DeviceAgentRuntime {
+  agent_id             String    @id
+  last_heartbeat_at    DateTime?
+  agent_status         String?
+  agent_version        String?
+  hostname             String?
+  uptime_seconds       Int?
+  software_version     String?
+  software_status      String?
+  desired_state        String    @default("running")
+  maintenance_mode     Boolean   @default(false)
+  process_id           Int?
+  api_status           String?
+  task_status          String?
+  restart_count        Int       @default(0)
+  last_error           String?
+  software_reported_at DateTime?
+  updated_at           DateTime  @updatedAt
+
+  @@index([last_heartbeat_at])
+}
+
+model DeviceAgentCommand {
+  id                String    @id @default(cuid())
+  agent_id          String
+  school_id         String
+  binding_version   Int
+  type              String
+  payload           Json?
+  status            String    @default("pending")
+  expires_at        DateTime
+  delivery_attempts Int       @default(0)
+  last_delivered_at DateTime?
+  executed_at       DateTime?
+  finished_at       DateTime?
+  result_code       String?
+  result_message    String?
+  result            Json?
+  issued_by         String?
+  idempotency_key   String?
+  created_at        DateTime  @default(now())
+  updated_at        DateTime  @updatedAt
+
+  @@index([agent_id, status, created_at])
+  @@index([expires_at])
+}
+
+model DeviceAgentEvent {
+  id                  String    @id @default(cuid())
+  event_id            String    @unique
+  agent_id            String
+  school_id           String
+  binding_version     Int?
+  event_type          String
+  severity            String
+  occurred_at         DateTime
+  received_at         DateTime  @default(now())
+  details             Json?
+  notification_level  String?
+  dedupe_key          String?
+  notified_at         DateTime?
+  notification_result Json?
+  created_at          DateTime  @default(now())
+
+  @@index([agent_id, occurred_at])
+  @@index([school_id, event_type, occurred_at])
+  @@index([dedupe_key])
+}
+
+model DeviceAgentAuthorizationCode {
+  id               String    @id @default(cuid())
+  code_hash        String    @unique
+  code_prefix      String
+  code_last4       String
+  school_id        String
+  school_code      String
+  purpose          String    // register / rebind
+  status           String    @default("active") // active / used / revoked / expired
+  expires_at       DateTime
+  used_at          DateTime?
+  used_by_agent_id String?
+  issued_by        String?
+  note             String?
+  created_at       DateTime  @default(now())
+
+  @@index([school_id, status])
+  @@index([expires_at])
+}

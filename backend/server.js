@@ -40,6 +40,9 @@ import { createAdminGuideRoutes } from './routes/adminGuideRoutes.js'
 import { createAdminFriendlyLinkRoutes } from './routes/adminFriendlyLinkRoutes.js'
 import { createPublicFriendlyLinkRoutes } from './routes/publicFriendlyLinkRoutes.js'
 import { createPathogenOnlineRoutes } from './routes/pathogenOnlineRoutes.js'
+import { createDeviceAgentRoutes } from './routes/deviceAgentRoutes.js'
+import { createDeviceAgentNotifier } from './lib/deviceAgentNotifier.js'
+import { startDeviceAgentScanner } from './lib/deviceAgentScanner.js'
 import { createPathogenDeviceUploadRoutes, createAdminPathogenDeviceRoutes } from './routes/pathogenDeviceRoutes.js'
 import { disconnectAllTenantClients } from './lib/tenantClient.js'
 import { syncAllTenantSchemas } from './lib/tenantSync.js'
@@ -198,6 +201,7 @@ app.use('/api/feedback', express.json({ limit: process.env.BODY_LIMIT_FEEDBACK |
 app.use('/api/open/pathogen-device', express.json({ limit: '2mb' }))
 app.use('/api/open/pathogen-online/results', express.json({ limit: '2mb' }))
 app.use(['/api/pathogen-online', '/api/open/pathogen-online'], express.json({ limit: '32kb' }))
+app.use('/api/open/device-agent', express.json({ limit: '64kb' }))
 // Compact recognition metadata only. Original photographs use a separate raw
 // binary parser on the authenticated endpoint, never base64 JSON.
 app.use('/api/colloidal', express.json({ limit: '32kb' }))
@@ -502,7 +506,8 @@ app.use('/api/public/friendly-links', publicFriendlyLinkRoutes)
 // ⚠️ 挂载顺序同 Open API：必须在下方 `app.use('/api', recognitionRoutes)` **之前**，
 //    否则设备上传会被其全局 authenticateUser 拦成 401。
 const adminPathogenDeviceRoutes = createAdminPathogenDeviceRoutes({ prisma, authenticateUser, requirePlatformSuperAdmin })
-const pathogenOnline = createPathogenOnlineRoutes({ prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin })
+const deviceAgentNotifier = createDeviceAgentNotifier({ prisma })
+const pathogenOnline = createPathogenOnlineRoutes({ prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin, notifier: deviceAgentNotifier })
 app.use('/api/admin/pathogen-online', pathogenOnline.admin)
 app.use('/api/admin/pathogen-devices', adminPathogenDeviceRoutes)
 const pathogenDeviceUploadRoutes = createPathogenDeviceUploadRoutes({ prisma })
@@ -527,6 +532,18 @@ app.use('/api/open/pathogen-online', (err, req, res, next) => {
     }
     next(err)
 })
+
+// ====== Device Agent（学校端守护程序接口二，V0.2）======
+//   ① /api/open/device-agent/* —— Agent 外连（授权码注册/改绑、心跳、软件状态、事件、指令轮询/回执）
+//   ② /api/admin/device-agents/* + /api/admin/schools/:code/device-agent/* —— 平台超管管理面
+const deviceAgentRoutes = createDeviceAgentRoutes({
+    prisma,
+    notifier: deviceAgentNotifier,
+    authenticateUser,
+    requirePlatformSuperAdmin,
+})
+app.use('/api/open/device-agent', deviceAgentRoutes.open)
+app.use('/api/admin', deviceAgentRoutes.admin)
 
 // ====== Test Result Routes（临时测试工具：测试结果上报，任意登录用户）======
 const testResultRoutes = createTestResultRoutes(userManager, prisma)
@@ -690,6 +707,9 @@ const server = app.listen(PORT, () => {
         }, 60 * 1000)
         if (typeof boot.unref === 'function') boot.unref()
     }
+
+    // Device Agent 周期扫描（5 秒：心跳异常/离线/重复提醒、指令/授权码过期、90 天保留清理）
+    startDeviceAgentScanner({ prisma, notifier: deviceAgentNotifier })
 
     // 运行时 DDL 附加系统表：recycle_bin（学校回收站）。幂等建表（与 revoked_tokens 同模式）。
     // 旧版本遗漏建表代码，导致生产库缺表 → /api/admin/recycle-bin 查询 500。

@@ -13,6 +13,8 @@ import {
 } from '../lib/pathogenOnline.js'
 import { ingestOnlinePathogenResult } from '../lib/pathogenOnlineIngest.js'
 import { loadSchoolCanteens } from './pathogenDeviceRoutes.js'
+import { deviceAgentConfig, computeAgentStatus } from '../lib/deviceAgent.js'
+import { createDeviceAgentService } from '../lib/deviceAgentService.js'
 
 function protect(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
@@ -102,7 +104,7 @@ function onlineKeyView(row) {
 }
 
 export function createPathogenOnlineRoutes({
-  prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin, tenantClientFactory,
+  prisma, authenticateUser, requireEditorOrAbove, requirePlatformSuperAdmin, tenantClientFactory, notifier,
 }) {
   const dashboard = express.Router()
   const station = express.Router()
@@ -113,6 +115,8 @@ export function createPathogenOnlineRoutes({
   const onlineKeys = prisma.pathogenOnlineKey
   const factory = tenantClientFactory || createTenantClient
   const lastKeyUsageFlush = new Map()
+  const agentCfg = deviceAgentConfig()
+  const agentService = createDeviceAgentService({ prisma, notifier })
 
   function flushKeyUsage(keyRow) {
     const now = Date.now()
@@ -167,6 +171,31 @@ export function createPathogenOnlineRoutes({
       }),
       loadSchoolCanteens(prisma, schoolCode),
     ])
+    // 设备守护程序（Agent）概览：同一学校按一校一 Agent 口径取当前启用者
+    const schoolRow = await prisma.school.findUnique({ where: { code: schoolCode }, select: { id: true } })
+    const schoolAgent = schoolRow
+      ? await prisma.deviceAgent.findFirst({
+          where: { school_id: schoolRow.id, status: 'active' },
+          orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+        })
+      : null
+    const schoolAgentRuntime = schoolAgent
+      ? await prisma.deviceAgentRuntime.findUnique({ where: { agent_id: schoolAgent.id } })
+      : null
+    const agentStatusNow = schoolAgent
+      ? computeAgentStatus(schoolAgentRuntime?.last_heartbeat_at, new Date(), agentCfg)
+      : 'never_seen'
+    const guard = {
+      installed: Boolean(schoolAgent),
+      agent_id: schoolAgent?.id || null,
+      agent_status: agentStatusNow,
+      software_status: schoolAgentRuntime?.software_status || 'unknown',
+      desired_state: schoolAgentRuntime?.desired_state || 'running',
+      maintenance_mode: schoolAgentRuntime?.maintenance_mode === true,
+      can_wake: Boolean(schoolAgent && agentStatusNow === 'online' &&
+        (schoolAgentRuntime?.desired_state || 'running') !== 'stopped' &&
+        schoolAgentRuntime?.maintenance_mode !== true),
+    }
     const list = await Promise.all(devices.map(async (device) => {
       const [status, active] = await Promise.all([
         stations.findUnique({ where: { binding_id: device.id } }),
@@ -181,9 +210,10 @@ export function createPathogenOnlineRoutes({
       }
       const view = stationView(device, status, run)
       if (active && ACTIVE_RUN.includes(active.status) && !boundRun(active, device)) view.station = { state: 'busy' }
+      view.guard = guard
       return view
     }))
-    return res.json({ devices: list, canteens, sampleTypes: PATHOGEN_SAMPLE_TYPES })
+    return res.json({ devices: list, canteens, sampleTypes: PATHOGEN_SAMPLE_TYPES, guard })
   }))
 
   dashboard.post('/devices/:deviceId/wake', requireEditorOrAbove, protect(async (req, res) => {
@@ -195,6 +225,172 @@ export function createPathogenOnlineRoutes({
     })
     if (!count) return fail(res, 409, '现场联机服务尚未连接，请检查设备电脑')
     return res.json({ accepted: true })
+  }))
+
+  // ── 设备守护程序（Agent）自动唤醒协同（V0.2 评审确认：一校一 Agent，唤醒后须设备心跳就绪才入队）──
+  async function schoolInfoForCode(code) {
+    return prisma.school.findUnique({ where: { code }, select: { id: true, code: true, name: true, status: true } })
+  }
+
+  async function schoolActiveAgent(schoolId) {
+    const agent = await prisma.deviceAgent.findFirst({
+      where: { school_id: schoolId, status: 'active' },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    })
+    const runtime = agent ? await prisma.deviceAgentRuntime.findUnique({ where: { agent_id: agent.id } }) : null
+    return { agent, runtime }
+  }
+
+  async function notifySoftwareNotStartedOnce({ command, agent, school, runtime, device, station, reasonKey, reasonText }) {
+    const dedupeKey = `${command.agent_id}:SOFTWARE_NOT_STARTED:${command.id}:${reasonKey}`
+    const exists = await prisma.deviceAgentEvent.findFirst({
+      where: { agent_id: command.agent_id, event_type: 'SOFTWARE_NOT_STARTED', dedupe_key: dedupeKey },
+      select: { id: true },
+    }).catch(() => null)
+    if (exists) return
+    const stationState = station ? (stationIsFresh(station) ? (station.snapshot?.state || 'unknown') : 'offline') : 'unregistered'
+    await agentService.recordEventAndNotify({
+      eventType: 'SOFTWARE_NOT_STARTED',
+      agent,
+      school,
+      runtime,
+      occurredAt: new Date(),
+      details: {
+        command_id: command.id,
+        command_type: command.type,
+        command_status: command.status,
+        result_code: command.result_code || null,
+        result_message: command.result_message || null,
+        device_no: device.device_no,
+        station_state: stationState,
+        software_status: runtime?.software_status || 'unknown',
+        reason: reasonText,
+      },
+      dedupeKey,
+      extra: {
+        lines: [
+          `检测设备：${device.device_no}`,
+          `唤醒指令：${command.id}（${command.status}）`,
+          ...(command.result_message ? [`指令回执：${command.result_message}`] : []),
+          ...(runtime?.software_status ? [`软件运行态：${runtime.software_status}`] : []),
+        ],
+        reason: reasonText,
+        suggestion: '检查学校端检测电脑、设备守护程序及 VirusHunter 检测软件是否正常启动',
+      },
+    }).catch(() => {})
+  }
+
+  // 看板开始流程第一步：工作站离线/上位机未运行时，先通过 Agent 下发 WAKE_SOFTWARE
+  dashboard.post('/devices/:deviceId/wake-agent', requireEditorOrAbove, protect(async (req, res) => {
+    const device = await dashboardDevice(req)
+    if (!device) return fail(res, 404, '没有找到本校的联机设备')
+    const station = await stations.findUnique({ where: { binding_id: device.id } })
+    if (stationIsFresh(station) && station.snapshot?.state === 'ready') {
+      return res.json({ ready: true, state: 'ready', message: '检测设备已就绪' })
+    }
+    const school = await schoolInfoForCode(device.school_code)
+    if (!school) return fail(res, 404, '学校不存在')
+    const { agent, runtime } = await schoolActiveAgent(school.id)
+    if (!agent) {
+      return fail(res, 409, '本校尚未安装/绑定设备守护程序（Agent），无法自动唤醒检测软件', 'AGENT_NOT_FOUND')
+    }
+    const status = computeAgentStatus(runtime?.last_heartbeat_at, new Date(), agentCfg)
+    if (status !== 'online') {
+      return fail(res, 409, '设备守护程序不在线，无法自动唤醒检测软件，请检查学校端检测电脑', 'AGENT_OFFLINE')
+    }
+    let result
+    try {
+      result = await agentService.createCommand({
+        agentId: agent.id,
+        type: 'WAKE_SOFTWARE',
+        system: true,
+      })
+    } catch (e) {
+      if (e.status && e.code) return fail(res, e.status, e.message, e.code)
+      throw e
+    }
+    return res.json({
+      ready: false,
+      waking: true,
+      accepted: true,
+      command_id: result.row.id,
+      agent_id: agent.id,
+      expires_at: result.row.expires_at,
+      wake_timeout_seconds: agentCfg.wake_timeout_seconds,
+      deduplicated: result.deduplicated,
+      message: '正在唤醒检测软件，等待设备就绪后自动开始',
+    })
+  }))
+
+  // 看板开始流程第二步：轮询唤醒结果（必须设备确实上报心跳就绪 + 检测软件 running 才算成功）
+  dashboard.get('/devices/:deviceId/wake-status', requireEditorOrAbove, protect(async (req, res) => {
+    const device = await dashboardDevice(req)
+    if (!device) return fail(res, 404, '没有找到本校的联机设备')
+    const commandId = text(req.query?.command_id, 120)
+    if (!commandId) return fail(res, 400, '缺少 command_id', 'VALIDATION_ERROR')
+    const command = await prisma.deviceAgentCommand.findUnique({ where: { id: commandId } })
+    if (!command) return fail(res, 404, '唤醒指令不存在', 'COMMAND_NOT_FOUND')
+    const school = await schoolInfoForCode(device.school_code)
+    const agent = await prisma.deviceAgent.findUnique({ where: { id: command.agent_id } })
+    if (!agent || !school || agent.school_id !== school.id) return fail(res, 404, '唤醒指令不存在', 'COMMAND_NOT_FOUND')
+    const [station, runtime] = await Promise.all([
+      stations.findUnique({ where: { binding_id: device.id } }),
+      prisma.deviceAgentRuntime.findUnique({ where: { agent_id: agent.id } }),
+    ])
+    const stationReady = stationIsFresh(station) && station.snapshot?.state === 'ready'
+    const softwareRunning = runtime?.software_status === 'running'
+    if (stationReady && softwareRunning) {
+      return res.json({
+        ready: true,
+        state: 'ready',
+        command_id: command.id,
+        command_status: command.status,
+        message: '检测软件已就绪，正在开始检测',
+      })
+    }
+    const now = Date.now()
+    if (['failed', 'rejected', 'cancelled'].includes(command.status)) {
+      const reasonText = `检测软件未能启动（${command.result_message || command.result_code || command.status}）`
+      await notifySoftwareNotStartedOnce({
+        command, agent, school, runtime, device, station,
+        reasonKey: `failed:${command.status}:${command.result_code || ''}`,
+        reasonText,
+      })
+      return res.json({
+        ready: false,
+        state: 'failed',
+        command_id: command.id,
+        command_status: command.status,
+        result_code: command.result_code || null,
+        message: `${reasonText}，请检查现场设备`,
+      })
+    }
+    const deadline = new Date(command.created_at).getTime() + agentCfg.wake_timeout_seconds * 1000
+    if (command.status === 'expired' || now >= deadline) {
+      const reasonText = command.status === 'expired'
+        ? '唤醒指令已过期，检测软件未启动'
+        : `等待 ${agentCfg.wake_timeout_seconds} 秒仍未收到检测软件运行心跳（已插入芯片但设备未启动）`
+      await notifySoftwareNotStartedOnce({
+        command, agent, school, runtime, device, station,
+        reasonKey: command.status === 'expired' ? 'expired' : 'timeout',
+        reasonText,
+      })
+      return res.json({
+        ready: false,
+        state: 'timeout',
+        command_id: command.id,
+        command_status: command.status,
+        message: `检测软件未能启动：${reasonText}，请检查现场设备`,
+      })
+    }
+    return res.json({
+      ready: false,
+      state: 'waking',
+      command_id: command.id,
+      command_status: command.status,
+      remaining_seconds: Math.max(0, Math.ceil((deadline - now) / 1000)),
+      message: '正在唤醒检测软件，等待设备就绪后自动开始',
+    })
   }))
 
   dashboard.put('/devices/:deviceId/draft', requireEditorOrAbove, protect(async (req, res) => {
@@ -231,7 +427,7 @@ export function createPathogenOnlineRoutes({
       loadSchoolCanteens(prisma, device.school_code),
     ])
     if (current && ACTIVE_RUN.includes(current.status)) return fail(res, 409, '该设备已有未结束的联机任务')
-    if (!stationIsFresh(status) || status.snapshot.state !== 'ready') return fail(res, 409, '设备尚未就绪，请检查上位机和芯片')
+    if (!stationIsFresh(status) || status.snapshot.state !== 'ready') return fail(res, 409, '设备尚未就绪，请检查上位机和芯片', 'STATION_NOT_READY')
     const parameters = parametersFromForm(req.body, canteens, status.snapshot)
     if (!parameters) return fail(res, 422, '请核对食堂、样本信息、芯片编号和检测项目')
     try {

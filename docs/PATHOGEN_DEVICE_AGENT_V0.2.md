@@ -1,6 +1,6 @@
 # FoodSentinel 病原体检测联机检测 · Device Agent 设备守护与远程管理 V0.2
 
-> 文档状态：**需求整理 + 双接口设计评审稿（未实现）**
+> 文档状态：**需求/接口设计已评审确认；平台侧 P1/P3 已实现（2026-12-22，见 §9.3）**
 > 整理日期：2026-12-22
 > 适用模块：病原体联机检测（`PathogenOnline`）、Device Agent（学校端守护程序）、现场检测软件 VirusHunter 2.0B
 > 关联现状文档：[`PATHOGEN_DEVICE_INTEGRATION.md`](./PATHOGEN_DEVICE_INTEGRATION.md)（联机检测看板与现场工作站接口、病原体设备自动上传）
@@ -1113,4 +1113,21 @@ model DeviceAgentAuthorizationCode {
 
 ---
 
-*本文件为需求整理与接口设计评审稿，未改动任何代码、数据库或线上配置。后续实现将以本文评审确认后的版本冻结接口契约。*
+## 9.3 实现记录（平台侧 P1/P3，2026-12-22）
+
+按本文件 §9.2 评审结论实现；**学校端 Device Agent 守护程序/安装器不在本次交付范围**（由现场/设备侧按本契约实现，平台侧提供接口与测试替身/mock 验证）。
+
+- **数据模型与迁移**：`backend/prisma/schema.prisma` 新增 6 个模型（`DeviceAgent` / `DeviceAgentBinding` / `DeviceAgentRuntime` / `DeviceAgentCommand` / `DeviceAgentEvent` / `DeviceAgentAuthorizationCode`）；迁移 `backend/prisma/migrations/20261222120000_device_agent_tables`（`-- @scope: both`，public 权威表 + 租户同名空表对齐）。无外键、无 `device_no` 依赖。
+- **平台接口**：`backend/routes/deviceAgentRoutes.js` + `backend/lib/deviceAgent.js` / `deviceAgentService.js`。
+  - open 面 `/api/open/device-agent/*`：`authorization-codes/preview`、`register`、`rebind`、`heartbeat`、`software/status`、`events`、`commands/pending`、`commands/result`（请求体 64KB 上限）。
+  - admin 面 `/api/admin`：`/schools/:schoolCode/device-agent/authorization-codes`（GET/POST）、`/device-agent/authorization-codes/:id/revoke`、`/device-agents` 列表/详情/events/commands/bindings、指令 `/start|/stop|/restart|/wake|/query-status|/maintenance`、`/disable`、`/rebind`（全部超管 JWT + 审计）。
+  - 默认值按评审结论：授权码默认 86400 秒（24h）、一次性；维护模式禁止自动/远程启停（允许查询与退出维护）；任务执行中拒绝 STOP/RESTART；人工停用 `desired_state=stopped` 拒绝 WAKE；改绑（授权码或超管直改）递增 `binding_version` 并取消旧版本 pending 指令。
+- **通知与扫描**：`backend/lib/deviceAgentNotifier.js`（钉钉三级分群环境变量 + 未配级别回退现有 `DINGTALK_WEBHOOK_URL/SECRET`，超限合并摘要）；`backend/lib/deviceAgentScanner.js`（5 秒扫描：abnormal/offline/重复离线提醒去重、过期指令/授权码处理、事件/指令 90 天保留清理）；在 `server.js` 启动。
+- **联机检测协同**：`backend/routes/pathogenOnlineRoutes.js` 新增 `POST /api/pathogen-online/devices/:deviceId/wake-agent` 与 `GET /api/pathogen-online/devices/:deviceId/wake-status`，`GET /devices` 附带 `guard` 概览；`frontend/js/modules/PathogenOnline.js` 工作站离线/上位机未运行时先唤醒并显示等待，待设备心跳就绪 + 软件 running 后自动入队；等待上限 60 秒未启动则页面提示 + `SOFTWARE_NOT_STARTED` 事件 + 钉钉告警，不创建无效任务。
+- **管理端**：`frontend/js/modules/adminSchools/views/deviceAgentView.js`（学校详情「设备守护」/「守护程序与检测软件」模块：状态徽章、信息卡、远程启停/维护/改绑/注销、授权码生成/撤销、运行日志/指令记录/绑定与授权码）；`schoolsListView.js` + `admin-schools.html` 学校列表新增「守护程序」「检测软件」状态列。
+- **测试**：`backend/tests/device-agent/deviceAgent.unit.test.mjs`（11 项）、`backend/tests/device-agent/deviceAgent.integration.test.mjs`（隔离库全流程）、`tests/frontend/deviceAgentView.test.js`（4 项）、`tests/frontend/pathogenOnline.test.js`（新增唤醒流程 2 项）；`npm run build` 通过；隔离库验证新迁移逐租户回放与 `syncAllTenantSchemas` 门禁通过。
+- **部署注记**：发布需执行 `prisma migrate deploy`（public）+ `npm run db:sync`（各租户空表对齐，新迁移为 `@scope: both`）+ `prisma generate`，并同步 `dist/` 与重建后的 `frontend/css/tailwind.css`。
+
+---
+
+*本文件为需求整理与接口设计评审稿（§9.3 为平台侧已实现记录）。学校端 Agent 守护程序由现场/设备侧按本文接口契约实现。*
