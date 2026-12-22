@@ -1,9 +1,15 @@
 /**
- * 管理端学校详情「守护程序与检测软件」模块测试（Device Agent V0.2）
- * 覆盖：状态展示（一校一 Agent）、操作按钮下发指令、授权码生成一次性明文展示、绑定历史/日志/授权码渲染。
+ * 超管控制台「设备守护（维护程序）」一级视图测试（Device Agent V0.2）
+ * 覆盖：平台级视图渲染（所有学校共用同一套接口）、守护程序列表/KPI、选中管理下发远程指令、
+ *       绑定授权码按学校生成/展示明文/撤销、接口说明 MD 生成、空态。
  */
 import { jest } from '@jest/globals';
-import { initDeviceAgentView, loadSchoolDeviceAgent } from '../../frontend/js/modules/adminSchools/views/deviceAgentView.js';
+import {
+    initDeviceAgentAdminView,
+    loadDeviceAgentAdminView,
+    buildDeviceAgentGuideMd,
+    DEVICE_AGENT_ENDPOINTS,
+} from '../../frontend/js/modules/adminSchools/views/deviceAgentView.js';
 
 const flush = async (ms = 20) => { await new Promise((r) => setTimeout(r, ms)); };
 
@@ -25,7 +31,6 @@ const AGENT = {
         restart_count: 0, last_error: null, reported_at: new Date().toISOString(),
     },
 };
-
 const EVENT = {
     id: 'e1', event_id: '6f0e2c4a-0e8c-4a7e-9a7b-3f9f6c5d1a2b',
     event_type: 'SOFTWARE_CRASHED', severity: 'warning',
@@ -62,6 +67,12 @@ function mockFetch(extra = {}) {
             const hit = await extra.handle(u, method, opts);
             if (hit) return hit;
         }
+        if (u.endsWith('/api/admin/schools')) {
+            return ok({ data: [
+                { code: 'test', name: '测试学校', status: 'active' },
+                { code: 'hhzx', name: '惠华中学', status: 'active' },
+            ] });
+        }
         if (u.includes('/authorization-codes') && method === 'POST') {
             return ok({
                 id: 'ac_new', authorization_code: 'dgc_plain_new_code_123456', prefix: 'dgc_plain',
@@ -76,7 +87,7 @@ function mockFetch(extra = {}) {
         if (u.includes('/device-agent/authorization-codes/') && u.includes('/revoke')) {
             return ok({ ...CODE_ITEM, status: 'revoked' });
         }
-        if (u.includes('/device-agents?') || u.endsWith('/device-agents')) {
+        if (u.includes('/api/admin/device-agents?limit=100')) {
             return ok({ items: [AGENT], total: 1, page: 1, limit: 100 });
         }
         if (u.includes('/events')) return ok({ items: [EVENT], total: 1 });
@@ -89,13 +100,19 @@ function mockFetch(extra = {}) {
     return { fn, calls };
 }
 
-describe('deviceAgentView (学校详情·守护程序与检测软件)', () => {
+function mountPage() {
+    document.body.innerHTML = `
+        <button class="admin-sidebar__item" data-view="deviceagent"></button>
+        <section id="adminViewDeviceAgent" class="admin-view hidden" data-view="deviceagent"></section>
+    `;
+}
+
+describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () => {
     let notify;
 
     beforeEach(() => {
-        document.body.innerHTML = '<div id="schoolDeviceAgentPanel"></div>';
+        mountPage();
         notify = jest.fn();
-        initDeviceAgentView({ API_BASE: '', authHeaders: () => ({ Authorization: 'Bearer admin-token' }), notify });
     });
 
     afterEach(() => {
@@ -103,78 +120,92 @@ describe('deviceAgentView (学校详情·守护程序与检测软件)', () => {
         delete window.prompt;
     });
 
-    test('加载学校详情：状态徽章、信息卡、运行日志/指令/绑定与授权码渲染', async () => {
+    test('平台级视图：统一接口说明、KPI、跨学校守护程序列表与状态', async () => {
         const { fn, calls } = mockFetch();
         global.fetch = fn;
-        await loadSchoolDeviceAgent('test');
-        await flush();
-        const host = document.getElementById('schoolDeviceAgentPanel');
-        expect(host.textContent).toContain('守护程序与检测软件');
-        expect(host.textContent).toContain('AGT-12345678');
+        initDeviceAgentAdminView({ API_BASE: '', authHeaders: () => ({ Authorization: 'Bearer admin-token' }), notify });
+        await flush(60);
+        const host = document.getElementById('adminViewDeviceAgent');
+        expect(host.textContent).toContain('设备守护（维护程序）');
+        expect(host.textContent).toContain('全平台所有学校共用同一套接口');
+        expect(host.querySelector('#daKpiGrid').textContent).toContain('已绑定守护程序');
         expect(host.textContent).toContain('测试学校');
+        expect(host.textContent).toContain('AGT-12345678');
         expect(host.textContent).toContain('在线');
         expect(host.textContent).toContain('正常');
-        expect(host.textContent).toContain('SOFTWARE_CRASHED');
-        expect(host.textContent).toContain('检测软件异常退出');
-        expect(host.querySelector('[data-da-act="start"]')).toBeTruthy();
-        expect(host.querySelector('[data-da-act="stop"]')).toBeTruthy();
-        expect(host.querySelector('[data-da-act="maintenance"]')).toBeTruthy();
-        // 切到「绑定与授权码」页签 → 展示绑定历史与授权码列表
-        host.querySelector('[data-da-tab="bindings"]').click();
-        await flush();
-        expect(host.textContent).toContain('首次安装绑定');
-        expect(host.textContent).toContain('dgc_abcdefgh…wxyz');
-        expect(host.textContent).toContain('未使用');
-        expect(calls.every((c) => c.headers.Authorization === 'Bearer admin-token')).toBe(true);
-        expect(calls.some((c) => c.url.includes('/api/admin/device-agents?school_code=test'))).toBe(true);
-        expect(calls.some((c) => c.url.includes('/api/admin/schools/test/device-agent/authorization-codes'))).toBe(true);
+        expect(host.querySelector('#daGuideContent').textContent).toContain('/api/open/device-agent/register');
+        expect(calls.every((c) => !c.url.includes('/device-agent') || c.headers.Authorization === 'Bearer admin-token')).toBe(true);
+        expect(calls.some((c) => c.url.endsWith('/api/admin/schools'))).toBe(true);
+        expect(calls.some((c) => c.url.includes('/api/admin/device-agents?limit=100'))).toBe(true);
     });
 
-    test('点击远程启动 → POST 正确端点并刷新；重复点击受 submitting/disabled 约束', async () => {
+    test('点击管理 → 详情操作下发远程启动指令，日志/指令/绑定页签正常切换', async () => {
         const { fn, calls } = mockFetch();
         global.fetch = fn;
-        await loadSchoolDeviceAgent('test');
-        await flush();
-        const host = document.getElementById('schoolDeviceAgentPanel');
-        const startBtn = host.querySelector('[data-da-act="start"]');
-        expect(startBtn.disabled).toBe(false);
-        startBtn.click();
-        await flush(40);
+        initDeviceAgentAdminView({ API_BASE: '', authHeaders: () => ({ Authorization: 'Bearer admin-token' }), notify });
+        await flush(60);
+        const host = document.getElementById('adminViewDeviceAgent');
+        host.querySelector('[data-da-act="select-agent"]').click();
+        await flush(60);
+        const detail = host.querySelector('#daDetailPanel');
+        expect(detail.classList.contains('hidden')).toBe(false);
+        expect(detail.textContent).toContain('守护程序详情');
+        expect(detail.textContent).toContain('SOFTWARE_CRASHED');
+        expect(detail.querySelector('[data-da-act="start"]')).toBeTruthy();
+
+        detail.querySelector('[data-da-act="start"]').click();
+        await flush(80);
         const post = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/admin/device-agents/AGT-12345678/start'));
         expect(post).toBeTruthy();
         expect(notify).toHaveBeenCalledWith(expect.stringContaining('指令已下发'), 'success');
+
+        detail.querySelector('[data-da-tab="commands"]').click();
+        await flush(20);
+        expect(host.querySelector('#daDetailPanel').textContent).toContain('WAKE_SOFTWARE');
+        expect(host.querySelector('#daDetailPanel').textContent).toContain('cmd_abcdef');
     });
 
-    test('生成授权码：明文仅本次展示，支持复制；列出记录并出现撤销按钮', async () => {
+    test('绑定授权码：选择学校加载列表、提交生成（默认 24h）展示一次性明文并支持撤销', async () => {
         const { fn, calls } = mockFetch();
         global.fetch = fn;
-        window.prompt = jest.fn().mockReturnValueOnce('register').mockReturnValueOnce('机房安装');
-        await loadSchoolDeviceAgent('test');
-        await flush();
-        const host = document.getElementById('schoolDeviceAgentPanel');
-        host.querySelector('[data-da-act="gen-code"]').click();
+        initDeviceAgentAdminView({ API_BASE: '', authHeaders: () => ({ Authorization: 'Bearer admin-token' }), notify });
         await flush(60);
+        const host = document.getElementById('adminViewDeviceAgent');
+        const schoolSelect = host.querySelector('#daCodeSchool');
+        schoolSelect.value = 'test';
+        schoolSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await flush(50);
+        expect(host.querySelector('#daCodesWrap').textContent).toContain('dgc_abcdefgh…wxyz');
+
+        host.querySelector('#daCodeNote').value = '机房安装';
+        const form = host.querySelector('#daCodeForm');
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await flush(80);
         const post = calls.find((c) => c.method === 'POST' && c.url.includes('/api/admin/schools/test/device-agent/authorization-codes'));
         expect(post).toBeTruthy();
-        expect(post.body).toEqual({ purpose: 'register', note: '机房安装' });
-        expect(host.textContent).toContain('dgc_plain_new_code_123456');
-        expect(host.textContent).toContain('仅本次显示');
-        // 撤销按钮存在
+        expect(post.body).toEqual({ purpose: 'register', ttl_seconds: 86400, note: '机房安装' });
+        expect(host.querySelector('#daCodesWrap').textContent).toContain('dgc_plain_new_code_123456');
+        expect(host.querySelector('#daCodesWrap').textContent).toContain('仅本次显示');
         expect(host.querySelector('[data-da-act="revoke-code"]')).toBeTruthy();
     });
 
-    test('加载失败展示错误与重试；无 Agent 学校展示空态并允许生成授权码', async () => {
+    test('无守护程序时展示空态；接口说明 MD 生成包含统一接口与错误码', async () => {
         global.fetch = jest.fn(async (url) => {
             const u = String(url);
             const ok = (body) => ({ ok: true, status: 200, json: async () => body });
-            if (u.includes('/device-agents?')) return ok({ items: [], total: 0 });
+            if (u.endsWith('/api/admin/schools')) return ok({ data: [{ code: 'test', name: '测试学校', status: 'active' }] });
+            if (u.includes('/api/admin/device-agents?limit=100')) return ok({ items: [], total: 0 });
             if (u.includes('/authorization-codes')) return ok({ items: [], total: 0 });
             return ok({});
         });
-        await loadSchoolDeviceAgent('test');
-        await flush();
-        const host = document.getElementById('schoolDeviceAgentPanel');
-        expect(host.textContent).toContain('尚未安装/绑定设备守护程序');
-        expect(host.querySelector('[data-da-act="gen-code"]')).toBeTruthy();
+        await loadDeviceAgentAdminView();
+        await flush(50);
+        const host = document.getElementById('adminViewDeviceAgent');
+        expect(host.querySelector('#daAgentsWrap').textContent).toContain('暂无守护程序');
+        const md = buildDeviceAgentGuideMd({ origin: 'https://foodsentinel.digifluidic.com' });
+        expect(md).toContain('https://foodsentinel.digifluidic.com/api/open/device-agent');
+        expect(md).toContain('/api/open/device-agent/register');
+        expect(md).toContain('AUTHORIZATION_CODE_USED');
+        expect(DEVICE_AGENT_ENDPOINTS.length).toBeGreaterThanOrEqual(10);
     });
 });

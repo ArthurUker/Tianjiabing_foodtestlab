@@ -1,6 +1,8 @@
-// deviceAgentView.js — 学校详情「守护程序与检测软件」模块（Device Agent V0.2）
-// 契约：docs/PATHOGEN_DEVICE_AGENT_V0.2.md §7.1
-// 默认按一校一个 Agent 呈现；若历史存在多个 Agent 时显示选择下拉。
+// deviceAgentView.js — 超管控制台「设备守护（维护程序）」（Device Agent V0.2）
+// 平台级一级菜单：所有学校共用同一套接口，按平台签发凭证绑定学校（School.id）区分归属；
+// Agent 不绑定检测设备编号（检测设备编号仍由联机检测接口一按报文携带）。
+// 页面包含：守护程序总览（按学校/状态筛选）、远程管理（启停/重启/唤醒/查询/维护/改绑/注销）、
+// 绑定授权码管理（选择学校生成/列表/撤销）、运行日志/指令/绑定历史、接口说明与 MD 导出。
 import { escapeHtml } from '../ui.js';
 
 const AGENT_STATUS = {
@@ -29,51 +31,6 @@ const ACTION_LABEL = {
     rebind: '授权码改绑',
     admin_rebind: '超管直接改绑',
 };
-
-function fmtTime(iso) {
-    if (!iso) return '—';
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { hour12: false });
-}
-function fmtDuration(seconds) {
-    if (seconds == null || !Number.isFinite(Number(seconds))) return '—';
-    const total = Math.max(0, Math.round(Number(seconds)));
-    const d = Math.floor(total / 86400);
-    const h = Math.floor((total % 86400) / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    const s = total % 60;
-    return d ? `${d} 天 ${h} 小时` : (h ? `${h} 小时 ${m} 分` : (m ? `${m} 分 ${s} 秒` : `${s} 秒`));
-}
-function badge(map, key, extra = '') {
-    const [label, cls] = map[key] || map.unknown || [key || '未知', 'bg-gray-100 text-gray-500 border-gray-200'];
-    return `<span class="inline-flex items-center px-2 py-0.5 rounded-full border text-xs ${cls}">● ${escapeHtml(label)}${extra ? ` ${escapeHtml(extra)}` : ''}</span>`;
-}
-function shortEventLabel(type) {
-    const map = {
-        AGENT_INSTALLED: '完成安装并绑定学校',
-        AGENT_REBOUND: '绑定学校发生变更',
-        AGENT_HEARTBEAT_ABNORMAL: '守护程序心跳异常',
-        AGENT_OFFLINE: '守护程序离线',
-        AGENT_RECOVERED: '守护程序重新上线',
-        AGENT_RESTARTED_AFTER_CRASH: '守护程序异常退出后恢复',
-        AGENT_AUTH_FAILED: '守护程序认证失败',
-        MAINTENANCE_ENTERED: '进入维护模式',
-        MAINTENANCE_EXITED: '退出维护模式',
-        SOFTWARE_STARTED: '检测软件启动成功',
-        SOFTWARE_STOPPED: '检测软件主动关闭',
-        SOFTWARE_STOPPED_MANUAL: '检测软件主动关闭',
-        SOFTWARE_CRASHED: '检测软件异常退出',
-        SOFTWARE_UNRESPONSIVE: '检测软件无响应（卡死）',
-        SOFTWARE_API_UNHEALTHY: '检测软件 API 不健康',
-        SOFTWARE_AUTO_RECOVERED: '检测软件自动恢复成功',
-        SOFTWARE_AUTO_RECOVERY_FAILED: '检测软件自动恢复失败',
-        SOFTWARE_COMMAND_FAILED: '远程指令执行失败',
-        SOFTWARE_TASK_INTERRUPTED: '检测过程中软件异常中断',
-        SOFTWARE_TASK_RUNNING_BLOCKED: '任务执行中拒绝关闭/重启',
-        SOFTWARE_NOT_STARTED: '检测软件未能启动',
-    };
-    return map[type] || type;
-}
 const SEVERITY_CLS = {
     info: 'bg-blue-50 text-blue-700',
     warning: 'bg-amber-50 text-amber-700',
@@ -88,21 +45,146 @@ const COMMAND_STATUS_CLS = {
     expired: 'bg-gray-100 text-gray-600',
     cancelled: 'bg-gray-100 text-gray-600',
 };
+const EVENT_LABEL = {
+    AGENT_INSTALLED: '完成安装并绑定学校',
+    AGENT_REBOUND: '绑定学校发生变更',
+    AGENT_HEARTBEAT_ABNORMAL: '守护程序心跳异常',
+    AGENT_OFFLINE: '守护程序离线',
+    AGENT_RECOVERED: '守护程序重新上线',
+    AGENT_RESTARTED_AFTER_CRASH: '守护程序异常退出后恢复',
+    AGENT_AUTH_FAILED: '守护程序认证失败',
+    MAINTENANCE_ENTERED: '进入维护模式',
+    MAINTENANCE_EXITED: '退出维护模式',
+    SOFTWARE_STARTED: '检测软件启动成功',
+    SOFTWARE_STOPPED: '检测软件主动关闭',
+    SOFTWARE_STOPPED_MANUAL: '检测软件主动关闭',
+    SOFTWARE_CRASHED: '检测软件异常退出',
+    SOFTWARE_UNRESPONSIVE: '检测软件无响应（卡死）',
+    SOFTWARE_API_UNHEALTHY: '检测软件 API 不健康',
+    SOFTWARE_AUTO_RECOVERED: '检测软件自动恢复成功',
+    SOFTWARE_AUTO_RECOVERY_FAILED: '检测软件自动恢复失败',
+    SOFTWARE_COMMAND_FAILED: '远程指令执行失败',
+    SOFTWARE_TASK_INTERRUPTED: '检测过程中软件异常中断',
+    SOFTWARE_TASK_RUNNING_BLOCKED: '任务执行中拒绝关闭/重启',
+    SOFTWARE_NOT_STARTED: '检测软件未能启动',
+};
+
+export const DEVICE_AGENT_ENDPOINTS = [
+    ['POST', '/api/open/device-agent/authorization-codes/preview', '无凭证，仅凭一次性授权码确认目标学校（安装向导展示绑定学校）'],
+    ['POST', '/api/open/device-agent/register', '首次安装注册并绑定学校（授权码 purpose=register），返回 agent_id/agent_key（明文仅一次）'],
+    ['POST', '/api/open/device-agent/rebind', '已有 Agent 凭 X-Agent-Id/X-Agent-Key + 目标学校 rebind 授权码改绑学校'],
+    ['POST', '/api/open/device-agent/heartbeat', '守护程序心跳（默认 10 秒）；>30 秒异常、>60 秒离线；返回 server_time/config'],
+    ['POST', '/api/open/device-agent/software/status', '检测软件运行态/期望状态/维护模式/API/任务状态上报（变化即时、至少 30 秒一次）'],
+    ['POST', '/api/open/device-agent/events', '异常/恢复事件批量上报（按 event_id 去重，支持断网补传）'],
+    ['GET', '/api/open/device-agent/commands/pending', '轮询待执行指令（默认 5 秒）；未回执前持续返回，指令 TTL 默认 120 秒'],
+    ['POST', '/api/open/device-agent/commands/result', '指令执行结果回执（同结果幂等，不同结果 409 冲突）'],
+    ['POST', '/api/admin/schools/{school_code}/device-agent/authorization-codes', '超管：为指定学校生成一次性绑定授权码（默认 24 小时有效）'],
+    ['GET', '/api/admin/schools/{school_code}/device-agent/authorization-codes', '超管：查看该校授权码列表（不含明文）'],
+    ['POST', '/api/admin/device-agent/authorization-codes/{id}/revoke', '超管：撤销未使用授权码'],
+    ['GET', '/api/admin/device-agents', '超管：守护程序列表（支持 school_code/status 筛选）'],
+    ['GET', '/api/admin/device-agents/{agent_id}', '超管：详情（身份、学校、运行态、最近事件/指令/绑定）'],
+    ['GET', '/api/admin/device-agents/{agent_id}/events|commands|bindings', '超管：运行日志/指令历史/绑定历史'],
+    ['POST', '/api/admin/device-agents/{agent_id}/start|stop|restart|wake|query-status|maintenance', '超管：远程指令（维护/任务/人工停用保护在服务端与 Agent 双层校验）'],
+    ['POST', '/api/admin/device-agents/{agent_id}/disable', '超管：注销旧 Agent（密钥立即失效、未执行指令取消、历史保留）'],
+    ['POST', '/api/admin/device-agents/{agent_id}/rebind', '超管：直接改绑学校（写绑定历史/审计、递增 binding_version、取消旧指令）'],
+];
+
+export const DEVICE_AGENT_ERRORS = [
+    ['VALIDATION_ERROR', '400', '字段缺失/类型不符/超长'],
+    ['INVALID_COMMAND_TYPE', '400', '不支持的指令类型'],
+    ['MISSING_AGENT_AUTH', '401', '缺少 X-Agent-Id / X-Agent-Key'],
+    ['INVALID_AGENT_KEY', '401', 'Agent 凭据无效'],
+    ['AGENT_DISABLED', '403', '守护程序已禁用/注销'],
+    ['SCHOOL_DISABLED', '403', '学校已停用或不存在'],
+    ['AGENT_NOT_FOUND', '404', '守护程序不存在'],
+    ['COMMAND_NOT_FOUND', '404', '指令不存在'],
+    ['BINDING_CHANGED', '409', 'binding_version 与当前绑定不一致（改绑后旧版本）'],
+    ['COMMAND_RESULT_CONFLICT', '409', '同一指令重复回执且结果与首次不同'],
+    ['AGENT_OFFLINE', '409', '守护程序不在线，无法下发远程指令'],
+    ['TASK_RUNNING_BLOCKED', '409', '检测任务执行中，禁止不安全的关闭/重启'],
+    ['MANUALLY_STOPPED', '409', '人工停用状态（desired_state=stopped）拒绝自动唤醒'],
+    ['MAINTENANCE_BLOCKED', '409', '维护模式下禁止自动唤醒/远程启停'],
+    ['AUTHORIZATION_CODE_USED', '410', '授权码已使用'],
+    ['AUTHORIZATION_CODE_EXPIRED', '410', '授权码已过期'],
+    ['AUTHORIZATION_CODE_REVOKED', '410', '授权码已撤销'],
+    ['AUTHORIZATION_CODE_INVALID', '404/410', '授权码不存在或用途不符'],
+    ['RATE_LIMITED', '429', '请求过于频繁'],
+];
+
+export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
+    const base = origin || '<平台域名>';
+    const lines = [
+        '# FoodSentinel 设备守护程序（Device Agent）接口使用与对接说明',
+        '',
+        `> 生成时间：${new Date().toISOString()}；平台地址：${base}`,
+        '',
+        '## 1. 总体约定',
+        '',
+        '- 全平台所有学校共用同一套接口，不按学校分路径。',
+        '- open 接口基址：`' + base + '/api/open/device-agent`；admin 管理接口基址：`' + base + '/api/admin`。',
+        '- 学校归属：由平台超管签发的授权码绑定到学校（`School.id`），运行时由 `X-Agent-Id` + `X-Agent-Key` 解析该 Agent 绑定的学校；服务端不信任客户端自报学校。',
+        '- Agent 不绑定检测设备编号；检测设备编号仍由联机检测接口一（`/api/open/pathogen-online/*`，`X-Device-No`）按报文携带。',
+        '- 认证：`register`/`rebind` 使用一次性授权码；其余 Agent 接口使用 `X-Agent-Id` + `X-Agent-Key`（`dga_...`，仅注册时明文返回一次）；管理端使用平台超管 JWT。',
+        '- 时间：ISO-8601 UTC；所有响应带 `server_time`；指令默认 120 秒有效。',
+        '',
+        '## 2. 接口清单',
+        '',
+        '| 方法 | 路径 | 说明 |',
+        '|---|---|---|',
+        ...DEVICE_AGENT_ENDPOINTS.map(([m, p, d]) => `| \`${m}\` | \`${p}\` | ${d} |`),
+        '',
+        '## 3. 接入流程',
+        '',
+        '1. 超管在控制台「设备守护（维护程序）」页的「绑定授权码管理」选择学校，生成 `register` 授权码（默认 24 小时有效、一次性）。',
+        '2. 现场安装 Agent 输入授权码：先调 `authorization-codes/preview` 展示并确认绑定学校，再调 `register` 获取 `agent_id` 与 `agent_key`（明文仅本次返回，请安全保存）。',
+        '3. Agent 运行后：每 10 秒 `heartbeat`；检测软件状态变化即时、至少每 30 秒 `software/status`；异常通过 `events` 上报（可按原 `event_id`/`occurred_at` 断网补传）；每 5 秒轮询 `commands/pending`，执行后 `commands/result` 回执。',
+        '4. 更换绑定学校：超管为目标学校生成 `rebind` 授权码由 Agent 调 `rebind`，或超管在 Agent 详情中直接改绑；`binding_version` 递增，旧版本未执行指令自动失效。',
+        '',
+        '## 4. 默认参数',
+        '',
+        '- 心跳间隔 10 秒；异常阈值 30 秒；离线阈值 60 秒；持续离线每 10 分钟重复提醒。',
+        '- 软件检查 2 秒、API 健康检查 5 秒、状态上报周期 30 秒、指令轮询 5 秒、指令 TTL 120 秒。',
+        '- 授权码默认 24 小时有效；事件/指令默认保留 90 天；离线事件队列建议 ≥1000 条/≥7 天。',
+        '',
+        '## 5. 错误码',
+        '',
+        '| 错误码 | HTTP | 说明 |',
+        '|---|---|---|',
+        ...DEVICE_AGENT_ERRORS.map(([c, s, d]) => `| \`${c}\` | ${s} | ${d} |`),
+        '',
+        '## 6. 钉钉通知（服务端统一发送）',
+        '',
+        '- 严重：`DINGTALK_DEVICE_AGENT_SEVERE_WEBHOOK_URL` / `_SECRET`；警告：`DINGTALK_DEVICE_AGENT_WARNING_WEBHOOK_URL` / `_SECRET`；信息/恢复：`DINGTALK_DEVICE_AGENT_INFO_WEBHOOK_URL` / `_SECRET`。',
+        '- 未配置的级别自动回退现有单群机器人 `DINGTALK_WEBHOOK_URL` / `DINGTALK_SECRET`；超限时合并摘要，避免刷屏。',
+        '',
+        '完整设计见文档 `docs/PATHOGEN_DEVICE_AGENT_V0.2.md`。',
+    ];
+    return lines.join('\n');
+}
 
 const state = {
-    schoolCode: null,
     agents: [],
+    total: 0,
+    schools: [],
+    filterSchool: '',
+    filterStatus: '',
     selectedAgentId: null,
     detail: null,
     events: [],
     commands: [],
     bindings: [],
+    codesSchool: '',
     codes: [],
     lastCode: null,
-    loading: false,
-    refreshing: false,
+    codePurpose: 'register',
+    codeTtlHours: 24,
+    codeNote: '',
     tab: 'events',
+    loading: false,
+    detailLoading: false,
+    initialized: false,
     error: '',
+    pollTimer: null,
 };
 
 let notifyFn = null;
@@ -132,53 +214,196 @@ async function api(path, options = {}) {
     return json;
 }
 
-function renderBool(val) {
-    return val === true ? '是' : '否';
+function fmtTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', { hour12: false });
+}
+function fmtDuration(seconds) {
+    if (seconds == null || !Number.isFinite(Number(seconds))) return '—';
+    const total = Math.max(0, Math.round(Number(seconds)));
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return d ? `${d} 天 ${h} 小时` : (h ? `${h} 小时 ${m} 分` : (m ? `${m} 分 ${s} 秒` : `${s} 秒`));
+}
+function badge(map, key, extra = '') {
+    const [label, cls] = map[key] || map.unknown || [key || '未知', 'bg-gray-100 text-gray-500 border-gray-200'];
+    return `<span class="inline-flex items-center px-2 py-0.5 rounded-full border text-xs ${cls}">● ${escapeHtml(label)}${extra ? ` ${escapeHtml(extra)}` : ''}</span>`;
 }
 
-function renderAgentInfo(detail) {
-    const sw = detail.software || {};
-    return `
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">所属学校</div><div class="font-medium text-gray-800 mt-1">${escapeHtml(detail.school?.name || '—')} <span class="font-mono text-xs text-gray-500">(${escapeHtml(detail.school?.code || '—')})</span></div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">Agent ID</div><div class="font-mono text-xs text-gray-800 mt-1 break-all">${escapeHtml(detail.agent_id)}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">主机名 / 名称</div><div class="text-gray-800 mt-1 break-all">${escapeHtml(detail.hostname || '—')}${detail.agent_name ? ` · ${escapeHtml(detail.agent_name)}` : ''}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">绑定版本</div><div class="font-mono text-gray-800 mt-1">v${escapeHtml(String(detail.binding_version))}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">Agent 版本</div><div class="text-gray-800 mt-1">${escapeHtml(detail.agent_version || '—')}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">最后心跳</div><div class="text-gray-800 mt-1">${escapeHtml(fmtTime(detail.last_heartbeat_at))}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">运行时长</div><div class="text-gray-800 mt-1">${escapeHtml(fmtDuration(detail.uptime_seconds))}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">守护程序状态</div><div class="mt-1">${badge(AGENT_STATUS, detail.agent_status)}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">检测软件状态</div><div class="mt-1">${badge(SOFTWARE_STATUS, sw.status)}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">期望状态 / 维护模式</div><div class="text-gray-800 mt-1">${escapeHtml(sw.desired_state || '—')} · 维护 ${renderBool(detail.maintenance_mode)}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">API / 任务状态</div><div class="text-gray-800 mt-1">${escapeHtml(sw.api_status || '—')} · ${escapeHtml(sw.task_status || '—')}</div></div>
-        <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">进程 PID / 重启次数</div><div class="text-gray-800 mt-1">${sw.process_id == null ? '—' : escapeHtml(String(sw.process_id))} · ${escapeHtml(String(sw.restart_count ?? 0))} 次</div></div>
-        <div class="rounded border border-gray-200 p-3 md:col-span-2"><div class="text-xs text-gray-500">最近软件上报时间</div><div class="text-gray-800 mt-1">${escapeHtml(fmtTime(sw.reported_at))}</div></div>
-        <div class="rounded border border-gray-200 p-3 md:col-span-2"><div class="text-xs text-gray-500">最近错误</div><div class="text-gray-800 mt-1 break-all">${escapeHtml(sw.last_error || '—')}</div></div>
-    </div>`;
+function filteredAgents() {
+    return state.agents.filter((a) => {
+        if (state.filterSchool && a.school?.code !== state.filterSchool) return false;
+        if (state.filterStatus && a.status !== state.filterStatus) return false;
+        return true;
+    });
 }
 
-function renderActions(detail) {
+function renderKpis() {
+    const host = document.getElementById('daKpiGrid');
+    if (!host) return;
+    const items = state.agents;
+    const online = items.filter((a) => a.status === 'active' && a.agent_status === 'online').length;
+    const offline = items.filter((a) => a.status === 'active' && ['offline', 'never_seen', 'abnormal'].includes(a.agent_status)).length;
+    const swBad = items.filter((a) => a.status === 'active' && ['crashed', 'unresponsive'].includes(a.software?.status)).length;
+    host.innerHTML = `
+        <div class="admin-kpi-card"><div class="admin-kpi-label">已绑定守护程序</div><div class="admin-kpi-value">${items.length}</div><div class="admin-kpi-sub">全平台（所有学校共用同一接口）</div></div>
+        <div class="admin-kpi-card"><div class="admin-kpi-label">当前在线</div><div class="admin-kpi-value">${online}</div><div class="admin-kpi-sub">30 秒内收到心跳</div></div>
+        <div class="admin-kpi-card"><div class="admin-kpi-label">离线/连接异常/未上线</div><div class="admin-kpi-value">${offline}</div><div class="admin-kpi-sub">需关注现场电脑或网络</div></div>
+        <div class="admin-kpi-card"><div class="admin-kpi-label">检测软件异常</div><div class="admin-kpi-value">${swBad}</div><div class="admin-kpi-sub">异常退出 / 卡死无响应</div></div>`;
+}
+
+function renderGuide() {
+    const host = document.getElementById('daGuideContent');
+    if (!host) return;
+    host.innerHTML = `
+        <div class="text-xs text-gray-500 mb-3">
+            全平台所有学校共用同一套接口：open 面 <code class="font-mono">${escapeHtml(apiBase)}/api/open/device-agent/*</code>，
+            管理面 <code class="font-mono">${escapeHtml(apiBase)}/api/admin/device-agents/*</code>。
+            学校归属由平台签发的授权码绑定并在运行时按 Agent 凭证解析（不信任客户端自报）；Agent 不绑定检测设备编号。
+        </div>
+        <div class="overflow-x-auto">
+            <table class="glass-table">
+                <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
+                <tbody>${DEVICE_AGENT_ENDPOINTS.map(([m, p, d]) => `<tr><td class="font-mono text-xs">${escapeHtml(m)}</td><td class="font-mono text-xs">${escapeHtml(p)}</td><td class="text-xs text-gray-600">${escapeHtml(d)}</td></tr>`).join('')}</tbody>
+            </table>
+        </div>
+        <div class="mt-3 text-xs text-gray-500">
+            认证：<code>register</code>/<code>rebind</code> 用一次性授权码；其余 Agent 接口用 <code>X-Agent-Id</code> + <code>X-Agent-Key</code>；超管接口用登录 JWT。
+            默认：心跳 10s、异常 30s、离线 60s、重复提醒 10min、指令 TTL 120s、授权码 24h、事件/指令保留 90 天。
+        </div>`;
+}
+
+function renderSchoolOptions() {
+    const options = state.schools.map((s) => `<option value="${escapeHtml(s.code)}" ${s.code === state.filterSchool ? 'selected' : ''}>${escapeHtml(s.name || s.code)}（${escapeHtml(s.code)}）</option>`).join('');
+    const filter = document.getElementById('daFilterSchool');
+    if (filter && filter.dataset.options !== options) {
+        filter.dataset.options = options;
+        filter.innerHTML = `<option value="">全部学校</option>${options}`;
+    }
+    const codeSelect = document.getElementById('daCodeSchool');
+    if (codeSelect && codeSelect.dataset.options !== options) {
+        codeSelect.dataset.options = options;
+        codeSelect.innerHTML = `<option value="">选择学校…</option>${options}`;
+        codeSelect.value = state.codesSchool;
+    }
+}
+
+function renderAgents() {
+    const wrap = document.getElementById('daAgentsWrap');
+    if (!wrap) return;
+    if (state.loading && !state.agents.length) {
+        wrap.innerHTML = '<div class="text-sm text-gray-400 py-6 text-center"><i class="fas fa-spinner fa-spin mr-2"></i>加载守护程序列表...</div>';
+        return;
+    }
+    const list = filteredAgents();
+    if (!list.length) {
+        wrap.innerHTML = '<div class="text-sm text-gray-400 py-6 text-center">暂无守护程序。请先在下方「绑定授权码管理」为学校生成绑定授权码，由现场检测电脑安装 Agent 后注册绑定。</div>';
+        return;
+    }
+    wrap.innerHTML = `<div class="overflow-x-auto"><table class="glass-table"><thead><tr>
+        <th>学校</th><th>Agent ID</th><th>主机名 / 名称</th><th>守护程序</th><th>检测软件</th><th>绑定版本</th><th>最后心跳</th><th>维护模式</th><th>操作</th>
+    </tr></thead><tbody>${list.map((a) => `
+        <tr>
+            <td><div class="text-sm text-gray-800">${escapeHtml(a.school?.name || '—')}</div><div class="text-xs font-mono text-gray-500">${escapeHtml(a.school?.code || '—')}</div></td>
+            <td class="font-mono text-xs">${escapeHtml(a.agent_id)}</td>
+            <td><div class="text-sm text-gray-800">${escapeHtml(a.hostname || '—')}</div><div class="text-xs text-gray-500">${escapeHtml(a.agent_name || '')}</div></td>
+            <td>${badge(AGENT_STATUS, a.agent_status)}${a.status === 'disabled' ? ' <span class="px-2 py-0.5 rounded-full text-xs bg-gray-100 text-gray-500">已注销</span>' : ''}</td>
+            <td>${badge(SOFTWARE_STATUS, a.software?.status)}</td>
+            <td class="font-mono text-xs">v${escapeHtml(String(a.binding_version ?? '—'))}</td>
+            <td class="text-xs text-gray-500">${escapeHtml(fmtTime(a.last_heartbeat_at))}</td>
+            <td class="text-xs">${a.maintenance_mode ? '<span class="px-2 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-700">维护中</span>' : '<span class="text-gray-400">否</span>'}</td>
+            <td><button type="button" data-da-act="select-agent" data-id="${escapeHtml(a.agent_id)}" class="px-2 py-1 text-xs rounded border border-blue-300 text-blue-700 hover:bg-blue-50"><i class="fas fa-sliders-h mr-1"></i>管理</button></td>
+        </tr>`).join('')}</tbody></table></div>
+        <div class="text-xs text-gray-400 mt-2">共 ${state.total || list.length} 个守护程序${state.filterSchool || state.filterStatus ? `（当前筛选 ${list.length} 个）` : ''}</div>`;
+}
+
+function renderDetail() {
+    const host = document.getElementById('daDetailPanel');
+    if (!host) return;
+    const detail = state.detail;
+    if (!state.selectedAgentId) {
+        host.classList.add('hidden');
+        host.innerHTML = '';
+        return;
+    }
+    host.classList.remove('hidden');
+    if (state.detailLoading && !detail) {
+        host.innerHTML = '<div class="text-sm text-gray-400 py-6 text-center"><i class="fas fa-spinner fa-spin mr-2"></i>加载守护程序详情...</div>';
+        return;
+    }
+    if (!detail) {
+        host.innerHTML = '<div class="text-sm text-red-600 py-4">未找到守护程序详情</div>';
+        return;
+    }
     const sw = detail.software || {};
     const disabled = detail.status !== 'active';
     const taskRunning = sw.task_status === 'running';
     const maintenance = detail.maintenance_mode === true;
     const offline = detail.agent_status !== 'online';
     const btn = (act, label, cls, extraDisabled = false, title = '') => `
-        <button type="button" data-da-act="${act}" class="px-3 py-1.5 text-sm rounded-lg border transition ${cls} disabled:opacity-40 disabled:cursor-not-allowed" ${extraDisabled || disabled || offline ? 'disabled' : ''} title="${escapeHtml(title || '')}">${label}</button>`;
-    return `
-    <div class="rounded border border-gray-200 p-3">
-        <div class="flex flex-wrap items-center gap-2">
-            ${btn('start', '<i class="fas fa-play mr-1"></i>启动', 'border-emerald-300 text-emerald-700 hover:bg-emerald-50', maintenance, '远程启动检测软件（desired_state→running）')}
-            ${btn('stop', '<i class="fas fa-stop mr-1"></i>关闭', 'border-red-300 text-red-700 hover:bg-red-50', maintenance || taskRunning, '远程安全关闭检测软件（desired_state→stopped）')}
-            ${btn('restart', '<i class="fas fa-redo mr-1"></i>重启', 'border-indigo-300 text-indigo-700 hover:bg-indigo-50', maintenance || taskRunning, '远程安全重启检测软件')}
-            ${btn('wake', '<i class="fas fa-bolt mr-1"></i>唤醒', 'border-amber-300 text-amber-700 hover:bg-amber-50', maintenance || sw.desired_state === 'stopped', '唤醒检测软件（不改变人工停用语义）')}
-            ${btn('query-status', '<i class="fas fa-sync mr-1"></i>刷新状态', 'border-gray-300 text-gray-700 hover:bg-gray-50', false, '立即回报一次完整状态快照')}
-            <button type="button" data-da-act="maintenance" class="px-3 py-1.5 text-sm rounded-lg border transition border-orange-300 text-orange-700 hover:bg-orange-50 disabled:opacity-40" ${disabled || offline ? 'disabled' : ''}><i class="fas fa-wrench mr-1"></i>${maintenance ? '退出维护模式' : '进入维护模式'}</button>
-            <button type="button" data-da-act="gen-code" class="px-3 py-1.5 text-sm rounded-lg border transition border-blue-300 text-blue-700 hover:bg-blue-50"><i class="fas fa-key mr-1"></i>生成绑定授权码</button>
-            <button type="button" data-da-act="rebind" class="px-3 py-1.5 text-sm rounded-lg border transition border-purple-300 text-purple-700 hover:bg-purple-50"><i class="fas fa-exchange-alt mr-1"></i>改绑学校</button>
-            <button type="button" data-da-act="disable" class="px-3 py-1.5 text-sm rounded-lg border transition border-red-300 text-red-700 hover:bg-red-50" ${disabled ? 'disabled' : ''}><i class="fas fa-ban mr-1"></i>注销旧 Agent</button>
+        <button type="button" data-da-act="${act}" data-id="${escapeHtml(detail.agent_id)}" class="px-3 py-1.5 text-sm rounded-lg border transition ${cls} disabled:opacity-40 disabled:cursor-not-allowed" ${extraDisabled || disabled || offline ? 'disabled' : ''} title="${escapeHtml(title || '')}">${label}</button>`;
+    const tabs = [
+        ['events', `运行日志（${state.events.length}）`],
+        ['commands', `指令记录（${state.commands.length}）`],
+        ['bindings', `绑定历史（${state.bindings.length}）`],
+    ];
+    const tabBody = state.tab === 'commands' ? renderCommands(state.commands)
+        : state.tab === 'bindings' ? renderBindings(state.bindings)
+            : renderEvents(state.events);
+    host.innerHTML = `
+    <div class="space-y-4">
+        <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+                <h3 class="font-semibold text-gray-800"><i class="fas fa-shield-alt mr-2 text-indigo-600"></i>守护程序详情 <span class="font-mono text-sm text-gray-500">${escapeHtml(detail.agent_id)}</span></h3>
+                <p class="text-xs text-gray-500 mt-1">${escapeHtml(detail.school?.name || '')}（${escapeHtml(detail.school?.code || '')}）· 绑定版本 v${escapeHtml(String(detail.binding_version))} · Agent 版本 ${escapeHtml(detail.agent_version || '—')}</p>
+            </div>
+            <div class="flex items-center gap-2">
+                <button type="button" data-da-act="refresh-detail" class="px-3 py-1.5 text-sm bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition"><i class="fas fa-sync-alt mr-1"></i>刷新</button>
+                <button type="button" data-da-act="close-detail" class="px-3 py-1.5 text-sm bg-gray-100 text-gray-600 rounded-lg hover:bg-gray-200 transition">关闭详情</button>
+            </div>
         </div>
-        <p class="text-xs text-gray-500 mt-2">${offline ? '守护程序当前不在线，远程指令不可下发（校验 30 秒内有效心跳）。' : (maintenance ? '维护模式中：禁止自动恢复/自动唤醒/远程启停，允许查询状态与退出维护。' : (taskRunning ? '检测任务执行中：禁止不安全的关闭/重启。' : '指令默认 120 秒内有效；重复点击自动复用未过期同类型指令。'))}</p>
+        <div class="rounded border border-gray-200 p-3 flex flex-wrap items-center gap-2">
+            ${badge(AGENT_STATUS, detail.agent_status)}
+            ${badge(SOFTWARE_STATUS, sw.status)}
+            ${maintenance ? '<span class="px-2 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-700 text-xs">维护模式</span>' : ''}
+            ${disabled ? '<span class="px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 text-xs">已注销</span>' : ''}
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">所属学校</div><div class="font-medium text-gray-800 mt-1">${escapeHtml(detail.school?.name || '—')} <span class="font-mono text-xs text-gray-500">(${escapeHtml(detail.school?.code || '—')})</span></div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">Agent ID</div><div class="font-mono text-xs text-gray-800 mt-1 break-all">${escapeHtml(detail.agent_id)}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">主机名 / 名称</div><div class="text-gray-800 mt-1 break-all">${escapeHtml(detail.hostname || '—')}${detail.agent_name ? ` · ${escapeHtml(detail.agent_name)}` : ''}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">绑定版本</div><div class="font-mono text-gray-800 mt-1">v${escapeHtml(String(detail.binding_version))}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">Agent 版本</div><div class="text-gray-800 mt-1">${escapeHtml(detail.agent_version || '—')}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">最后心跳</div><div class="text-gray-800 mt-1">${escapeHtml(fmtTime(detail.last_heartbeat_at))}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">运行时长</div><div class="text-gray-800 mt-1">${escapeHtml(fmtDuration(detail.uptime_seconds))}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">期望状态 / 维护模式</div><div class="text-gray-800 mt-1">${escapeHtml(sw.desired_state || '—')} · 维护 ${maintenance ? '是' : '否'}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">API / 任务状态</div><div class="text-gray-800 mt-1">${escapeHtml(sw.api_status || '—')} · ${escapeHtml(sw.task_status || '—')}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">进程 PID / 重启次数</div><div class="text-gray-800 mt-1">${sw.process_id == null ? '—' : escapeHtml(String(sw.process_id))} · ${escapeHtml(String(sw.restart_count ?? 0))} 次</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">最近软件上报时间</div><div class="text-gray-800 mt-1">${escapeHtml(fmtTime(sw.reported_at))}</div></div>
+            <div class="rounded border border-gray-200 p-3"><div class="text-xs text-gray-500">最近错误</div><div class="text-gray-800 mt-1 break-all">${escapeHtml(sw.last_error || '—')}</div></div>
+        </div>
+        <div class="rounded border border-gray-200 p-3">
+            <div class="flex flex-wrap items-center gap-2">
+                ${btn('start', '<i class="fas fa-play mr-1"></i>启动', 'border-emerald-300 text-emerald-700 hover:bg-emerald-50', maintenance, '远程启动检测软件（desired_state→running）')}
+                ${btn('stop', '<i class="fas fa-stop mr-1"></i>关闭', 'border-red-300 text-red-700 hover:bg-red-50', maintenance || taskRunning, '远程安全关闭检测软件（desired_state→stopped）')}
+                ${btn('restart', '<i class="fas fa-redo mr-1"></i>重启', 'border-indigo-300 text-indigo-700 hover:bg-indigo-50', maintenance || taskRunning, '远程安全重启检测软件')}
+                ${btn('wake', '<i class="fas fa-bolt mr-1"></i>唤醒', 'border-amber-300 text-amber-700 hover:bg-amber-50', maintenance || sw.desired_state === 'stopped', '唤醒检测软件（不改变人工停用语义）')}
+                ${btn('query-status', '<i class="fas fa-sync mr-1"></i>刷新状态', 'border-gray-300 text-gray-700 hover:bg-gray-50', false, '立即回报一次完整状态快照')}
+                <button type="button" data-da-act="maintenance" data-id="${escapeHtml(detail.agent_id)}" class="px-3 py-1.5 text-sm rounded-lg border transition border-orange-300 text-orange-700 hover:bg-orange-50 disabled:opacity-40 disabled:cursor-not-allowed" ${disabled || offline ? 'disabled' : ''}><i class="fas fa-wrench mr-1"></i>${maintenance ? '退出维护模式' : '进入维护模式'}</button>
+                <button type="button" data-da-act="rebind" data-id="${escapeHtml(detail.agent_id)}" class="px-3 py-1.5 text-sm rounded-lg border transition border-purple-300 text-purple-700 hover:bg-purple-50"><i class="fas fa-exchange-alt mr-1"></i>改绑学校</button>
+                <button type="button" data-da-act="disable" data-id="${escapeHtml(detail.agent_id)}" class="px-3 py-1.5 text-sm rounded-lg border transition border-red-300 text-red-700 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed" ${disabled ? 'disabled' : ''}><i class="fas fa-ban mr-1"></i>注销旧 Agent</button>
+            </div>
+            <p class="text-xs text-gray-500 mt-2">${offline ? '守护程序当前不在线，远程指令不可下发（校验 30 秒内有效心跳）。' : (maintenance ? '维护模式中：禁止自动恢复/自动唤醒/远程启停，允许查询状态与退出维护。' : (taskRunning ? '检测任务执行中：禁止不安全的关闭/重启。' : '指令默认 120 秒内有效；重复点击自动复用未过期同类型指令。'))}</p>
+        </div>
+        <div class="rounded border border-gray-200 p-3">
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+                ${tabs.map(([key, label]) => `<button type="button" data-da-tab="${key}" class="px-3 py-1.5 text-sm rounded-lg ${state.tab === key ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}">${label}</button>`).join('')}
+            </div>
+            ${tabBody}
+        </div>
     </div>`;
 }
 
@@ -189,7 +414,7 @@ function renderEvents(events) {
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
                     <span class="px-2 py-0.5 rounded text-xs ${SEVERITY_CLS[e.severity] || 'bg-gray-100 text-gray-600'}">${escapeHtml(e.severity || 'info')}</span>
-                    <span class="font-medium text-gray-800">${escapeHtml(shortEventLabel(e.event_type))}</span>
+                    <span class="font-medium text-gray-800">${escapeHtml(EVENT_LABEL[e.event_type] || e.event_type)}</span>
                     <span class="text-xs font-mono text-gray-400">${escapeHtml(e.event_type)}</span>
                 </div>
                 <span class="text-xs text-gray-500">${escapeHtml(fmtTime(e.occurred_at))}</span>
@@ -231,26 +456,25 @@ function renderBindings(bindings) {
         </tr>`).join('')}</tbody></table></div>`;
 }
 
-function renderCodes(codes, schoolCode) {
-    const last = state.lastCode && state.lastCode.school?.code === schoolCode ? state.lastCode : null;
-    return `
-    <div class="space-y-3">
+function renderCodes() {
+    const host = document.getElementById('daCodesWrap');
+    if (!host) return;
+    const last = state.lastCode;
+    const school = state.schools.find((s) => s.code === state.codesSchool);
+    host.innerHTML = `
         ${last ? `
-        <div class="rounded border border-emerald-300 bg-emerald-50 p-3">
+        <div class="rounded border border-emerald-300 bg-emerald-50 p-3 mb-3">
             <div class="text-sm font-medium text-emerald-800">新授权码（仅本次显示，请立即复制并交给现场安装/改绑人员）</div>
             <div class="mt-2 flex flex-wrap items-center gap-2">
                 <code class="px-2 py-1 bg-white rounded border border-emerald-200 text-xs font-mono break-all">${escapeHtml(last.authorization_code)}</code>
                 <button type="button" data-da-act="copy-code" class="px-2 py-1 text-xs rounded bg-emerald-600 text-white hover:bg-emerald-700"><i class="fas fa-copy mr-1"></i>复制</button>
             </div>
-            <div class="text-xs text-emerald-700 mt-1">用途：${escapeHtml(last.purpose)} · 有效期至 ${escapeHtml(fmtTime(last.expires_at))}</div>
+            <div class="text-xs text-emerald-700 mt-1">用途：${escapeHtml(last.purpose)} · 学校：${escapeHtml(last.school?.name || last.school?.code || '')} · 有效期至 ${escapeHtml(fmtTime(last.expires_at))}</div>
         </div>` : ''}
-        <div class="flex flex-wrap items-center gap-2">
-            <button type="button" data-da-act="gen-code" class="px-3 py-1.5 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700"><i class="fas fa-plus mr-1"></i>生成授权码</button>
-            <span class="text-xs text-gray-500">默认 24 小时有效、一次性使用；注册用途用于首次安装绑定学校，改绑用途用于已有 Agent 授权改绑。</span>
-        </div>
-        ${codes.length ? `<div class="overflow-x-auto"><table class="glass-table"><thead><tr>
+        <div class="text-xs text-gray-500 mb-2">${state.codesSchool ? `当前学校：${escapeHtml(school?.name || state.codesSchool)}（${escapeHtml(state.codesSchool)}）` : '请选择学校查看/生成该校绑定授权码（默认 24 小时有效、一次性使用）。'}</div>
+        ${state.codesSchool ? (state.codes.length ? `<div class="overflow-x-auto"><table class="glass-table"><thead><tr>
             <th>前缀 / 末 4 位</th><th>用途</th><th>状态</th><th>过期时间</th><th>使用信息</th><th>备注</th><th>操作</th>
-        </tr></thead><tbody>${codes.map((c) => {
+        </tr></thead><tbody>${state.codes.map((c) => {
             const [label, cls] = CODE_STATUS[c.status] || CODE_STATUS.active;
             return `<tr>
                 <td class="font-mono text-xs">${escapeHtml(c.prefix)}…${escapeHtml(c.last4)}</td>
@@ -261,143 +485,210 @@ function renderCodes(codes, schoolCode) {
                 <td class="text-xs text-gray-600 break-all">${escapeHtml(c.note || '—')}</td>
                 <td>${c.status === 'active' ? `<button type="button" data-da-act="revoke-code" data-id="${escapeHtml(c.id)}" class="px-2 py-1 text-xs rounded border border-red-300 text-red-700 hover:bg-red-50">撤销</button>` : '—'}</td>
             </tr>`;
-        }).join('')}</tbody></table></div>` : '<div class="text-sm text-gray-400 py-3 text-center">暂无授权码</div>'}
-    </div>`;
+        }).join('')}</tbody></table></div>` : '<div class="text-sm text-gray-400 py-3 text-center">该校暂无授权码</div>') : ''}`;
 }
 
-function renderPanel() {
-    const host = document.getElementById('schoolDeviceAgentPanel');
+function render() {
+    renderKpis();
+    renderSchoolOptions();
+    renderAgents();
+    renderDetail();
+    renderCodes();
+}
+
+function renderSkeleton() {
+    const host = document.getElementById('adminViewDeviceAgent');
     if (!host) return;
-    if (!state.schoolCode) {
-        host.innerHTML = '<div class="text-sm text-gray-400 py-6 text-center">请选择学校</div>';
-        return;
-    }
-    if (state.loading && !state.detail && !state.agents.length) {
-        host.innerHTML = '<div class="text-sm text-gray-400 py-6 text-center"><i class="fas fa-spinner fa-spin mr-2"></i>加载守护程序状态...</div>';
-        return;
-    }
-    if (state.error) {
-        host.innerHTML = `<div class="text-sm text-red-600 py-4">${escapeHtml(state.error)} <button type="button" data-da-act="refresh" class="ml-2 px-2 py-1 rounded border border-gray-300 text-gray-600">重试</button></div>`;
-        return;
-    }
-    const schoolCodes = state.schoolCode;
-    if (!state.agents.length) {
-        host.innerHTML = `
-        <div class="space-y-4">
-            <div class="flex items-center justify-between flex-wrap gap-2">
-                <div>
-                    <h3 class="font-semibold text-gray-800"><i class="fas fa-shield-alt mr-2 text-indigo-600"></i>守护程序与检测软件</h3>
-                    <p class="text-xs text-gray-500 mt-1">学校端 Device Agent 绑定学校（不绑定检测设备编号）；当前学校尚未绑定守护程序。</p>
-                </div>
-                <button type="button" data-da-act="refresh" class="px-3 py-1.5 text-sm rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200"><i class="fas fa-sync-alt mr-1"></i>刷新</button>
-            </div>
-            <div class="rounded border border-dashed border-gray-300 p-5 text-center text-sm text-gray-500">
-                <p>尚未安装/绑定设备守护程序。请在超管生成「绑定授权码」，在现场检测电脑的 Agent 安装向导中输入授权码完成注册绑定。</p>
-                <div class="mt-3">
-                    <button type="button" data-da-act="gen-code" class="px-3 py-1.5 text-sm rounded-lg bg-blue-600 text-white hover:bg-blue-700"><i class="fas fa-key mr-1"></i>生成绑定授权码</button>
-                </div>
-            </div>
-            <div class="rounded border border-gray-200 p-4">
-                <h4 class="font-medium text-gray-700 text-sm mb-2">授权码记录</h4>
-                ${renderCodes(state.codes, schoolCodes)}
-            </div>
-        </div>`;
-        return;
-    }
-    const detail = state.detail;
-    const active = state.agents.find((a) => a.agent_id === state.selectedAgentId) || null;
-    const partial = detail || active || state.agents[0];
-    const tabs = [
-        ['events', `运行日志（${state.events.length}）`],
-        ['commands', `指令记录（${state.commands.length}）`],
-        ['bindings', `绑定与授权码（${state.bindings.length}）`],
-    ];
-    const tabBody = state.tab === 'commands' ? renderCommands(state.commands)
-        : state.tab === 'bindings' ? `${renderBindings(state.bindings)}<div class="mt-4 pt-3 border-t border-gray-200"><h4 class="font-medium text-gray-700 text-sm mb-2">授权码</h4>${renderCodes(state.codes, schoolCodes)}</div>`
-        : renderEvents(state.events);
+    if (host.dataset.daRendered === '1') return;
+    host.dataset.daRendered = '1';
     host.innerHTML = `
-    <div class="space-y-4">
-        <div class="flex items-center justify-between flex-wrap gap-2">
+    <div class="container mx-auto px-4 py-6 max-w-[2000px] space-y-5">
+        <div class="flex items-center justify-between flex-wrap gap-3">
             <div>
-                <h3 class="font-semibold text-gray-800"><i class="fas fa-shield-alt mr-2 text-indigo-600"></i>守护程序与检测软件</h3>
-                <p class="text-xs text-gray-500 mt-1">Agent 绑定学校（一校暂定一个）；学校更换检测设备无需重新绑定。远程指令需守护程序 30 秒内有心跳且满足安全约束。</p>
+                <h2 class="text-xl font-semibold text-gray-800"><i class="fas fa-shield-alt text-indigo-600 mr-2"></i>设备守护（维护程序）</h2>
+                <p class="text-xs text-gray-500 mt-1">平台级管理：全平台所有学校共用同一套维护程序接口（open <code>/api/open/device-agent/*</code> / admin <code>/api/admin/device-agents/*</code>），学校通过平台签发的授权码绑定并在凭证中解析，不由请求体自报；Agent 不绑定检测设备编号。</p>
             </div>
             <div class="flex items-center gap-2">
+                <button type="button" data-da-act="download-guide" class="px-3 py-1.5 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition shadow"><i class="fas fa-file-download mr-1"></i>生成接口说明 MD</button>
                 <button type="button" data-da-act="refresh" class="px-3 py-1.5 text-sm bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition"><i class="fas fa-sync-alt mr-1"></i>刷新</button>
             </div>
         </div>
+        <div id="daKpiGrid" class="admin-kpi-grid"></div>
 
-        <div class="rounded border border-gray-200 p-3 flex flex-wrap items-center gap-2">
-            ${state.agents.length > 1 ? `<label class="text-xs text-gray-500">选择 Agent：
-                <select data-da-change="agent" class="ml-1 rounded border border-gray-300 px-2 py-1 text-sm bg-white">${state.agents.map((a) => `<option value="${escapeHtml(a.agent_id)}" ${a.agent_id === state.selectedAgentId ? 'selected' : ''}>${escapeHtml(a.agent_id)}${a.hostname ? ` · ${escapeHtml(a.hostname)}` : ''}</option>`).join('')}</select></label>` : `<span class="text-xs font-mono text-gray-500">${escapeHtml(partial.agent_id || '')}</span>`}
-            ${badge(AGENT_STATUS, partial.agent_status)}
-            ${badge(SOFTWARE_STATUS, detail?.software?.status || partial.software?.status)}
-            ${partial.maintenance_mode ? '<span class="px-2 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-700 text-xs">维护模式</span>' : ''}
-            <span class="text-xs text-gray-500">Agent 版本 ${escapeHtml(partial.agent_version || '—')}</span>
+        <details class="glass rounded-2xl p-5" id="daGuideCard">
+            <summary class="cursor-pointer font-semibold text-gray-800 select-none"><i class="fas fa-book mr-2 text-blue-600"></i>维护程序接口使用与对接说明（点击展开）</summary>
+            <div id="daGuideContent" class="mt-4"></div>
+        </details>
+
+        <div class="glass rounded-2xl p-5">
+            <h3 class="font-semibold text-gray-700 mb-3"><i class="fas fa-key mr-2 text-blue-600"></i>绑定授权码管理</h3>
+            <form id="daCodeForm" class="flex flex-wrap items-end gap-3">
+                <label class="text-sm">学校
+                    <select id="daCodeSchool" required class="block mt-1 rounded border border-gray-300 px-2 py-1.5 text-sm bg-white min-w-[200px]"></select>
+                </label>
+                <label class="text-sm">用途
+                    <select id="daCodePurpose" class="block mt-1 rounded border border-gray-300 px-2 py-1.5 text-sm bg-white">
+                        <option value="register">register（首次安装绑定）</option>
+                        <option value="rebind">rebind（已有 Agent 改绑）</option>
+                    </select>
+                </label>
+                <label class="text-sm">有效期（小时）
+                    <input id="daCodeTtl" type="number" min="1" max="168" value="24" class="block mt-1 rounded border border-gray-300 px-2 py-1.5 text-sm w-28">
+                </label>
+                <label class="text-sm">备注
+                    <input id="daCodeNote" type="text" maxlength="200" placeholder="如：机房工控机安装" class="block mt-1 rounded border border-gray-300 px-2 py-1.5 text-sm w-64">
+                </label>
+                <button type="submit" class="px-4 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"><i class="fas fa-plus mr-1"></i>生成绑定授权码</button>
+            </form>
+            <div id="daCodesWrap" class="mt-4"></div>
         </div>
 
-        ${detail ? renderAgentInfo(detail) : ''}
-        ${renderActions(detail || partial)}
-
-        <div class="rounded border border-gray-200 p-3">
-            <div class="flex flex-wrap items-center gap-2 mb-3">
-                ${tabs.map(([key, label]) => `<button type="button" data-da-tab="${key}" class="px-3 py-1.5 text-sm rounded-lg ${state.tab === key ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}">${label}</button>`).join('')}
+        <div class="glass rounded-2xl p-5">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <h3 class="font-semibold text-gray-700"><i class="fas fa-server mr-2 text-blue-600"></i>守护程序列表</h3>
+                <div class="flex flex-wrap items-center gap-2">
+                    <select id="daFilterSchool" class="rounded border border-gray-300 px-2 py-1.5 text-sm bg-white"><option value="">全部学校</option></select>
+                    <select id="daFilterStatus" class="rounded border border-gray-300 px-2 py-1.5 text-sm bg-white">
+                        <option value="">全部状态</option>
+                        <option value="active">启用中</option>
+                        <option value="disabled">已注销</option>
+                    </select>
+                </div>
             </div>
-            ${tabBody}
+            <div id="daAgentsWrap"></div>
         </div>
+
+        <div id="daDetailPanel" class="glass rounded-2xl p-5 hidden"></div>
     </div>`;
+    renderGuide();
 }
 
-export function initDeviceAgentView({ API_BASE, authHeaders, notify: notifyImpl }) {
-    apiBase = API_BASE || '';
-    authHeadersFn = authHeaders;
-    notifyFn = notifyImpl;
-    const host = document.getElementById('schoolDeviceAgentPanel');
-    if (host && !host.dataset.daBound) {
-        host.dataset.daBound = '1';
-        host.addEventListener('click', async (event) => {
-            const tabBtn = event.target.closest('[data-da-tab]');
-            if (tabBtn) {
-                state.tab = tabBtn.getAttribute('data-da-tab');
-                renderPanel();
-                return;
-            }
-            const btn = event.target.closest('[data-da-act]');
-            if (!btn || btn.disabled) return;
-            await handleAction(btn.getAttribute('data-da-act'), btn.getAttribute('data-id'));
-        });
-        host.addEventListener('change', async (event) => {
-            const sel = event.target.closest('[data-da-change="agent"]');
-            if (!sel) return;
-            state.selectedAgentId = sel.value;
-            await loadAgent();
-        });
+async function loadSchools() {
+    try {
+        const resp = await fetch(`${apiBase}/api/admin/schools`, { headers: { ...(authHeadersFn ? authHeadersFn() : {}) }, cache: 'no-store' });
+        const json = await resp.json().catch(() => ({}));
+        const rows = Array.isArray(json.data) ? json.data : (Array.isArray(json.schools) ? json.schools : []);
+        state.schools = rows.map((s) => ({ code: s.code, name: s.name || s.code, status: s.status }));
+    } catch {
+        state.schools = [];
     }
 }
 
+async function loadAgents() {
+    state.loading = true;
+    renderAgents();
+    try {
+        const list = await api('/device-agents?limit=100');
+        state.agents = Array.isArray(list.items) ? list.items : [];
+        state.total = list.total ?? state.agents.length;
+        state.error = '';
+    } catch (e) {
+        state.error = e.message || '加载守护程序失败';
+        if (e.status === 401 || e.status === 403) state.agents = [];
+    } finally {
+        state.loading = false;
+    }
+    renderKpis();
+    renderAgents();
+}
+
+async function loadAgentDetail(agentId = state.selectedAgentId) {
+    if (!agentId) {
+        renderDetail();
+        return;
+    }
+    state.selectedAgentId = agentId;
+    state.detailLoading = true;
+    renderDetail();
+    try {
+        const id = encodeURIComponent(agentId);
+        const [detail, eventsRes, commandsRes, bindingsRes] = await Promise.all([
+            api(`/device-agents/${id}`),
+            api(`/device-agents/${id}/events?limit=20`),
+            api(`/device-agents/${id}/commands?limit=20`),
+            api(`/device-agents/${id}/bindings`),
+        ]);
+        state.detail = detail;
+        state.events = Array.isArray(eventsRes.items) ? eventsRes.items : [];
+        state.commands = Array.isArray(commandsRes.items) ? commandsRes.items : [];
+        state.bindings = Array.isArray(bindingsRes.items) ? bindingsRes.items : [];
+        if (detail?.school?.code && state.codesSchool !== detail.school.code) {
+            state.codesSchool = detail.school.code;
+            const codeSelect = document.getElementById('daCodeSchool');
+            if (codeSelect) codeSelect.value = state.codesSchool;
+            await loadCodes();
+        }
+    } catch (e) {
+        state.detail = null;
+        state.events = [];
+        state.commands = [];
+        state.bindings = [];
+        if (e.status === 404) state.selectedAgentId = null;
+        else notify(`加载详情失败：${e.message}`, 'error');
+    } finally {
+        state.detailLoading = false;
+        renderDetail();
+    }
+}
+
+async function loadCodes() {
+    if (!state.codesSchool) {
+        state.codes = [];
+        renderCodes();
+        return;
+    }
+    try {
+        const res = await api(`/schools/${encodeURIComponent(state.codesSchool)}/device-agent/authorization-codes`);
+        state.codes = Array.isArray(res.items) ? res.items : [];
+    } catch {
+        state.codes = [];
+    }
+    renderCodes();
+}
+
+async function refreshAll() {
+    await loadSchools();
+    await loadAgents();
+    if (state.selectedAgentId) await loadAgentDetail(state.selectedAgentId);
+    render();
+}
+
 async function handleAction(action, id) {
-    const detail = state.detail;
-    const agentId = detail?.agent_id || state.selectedAgentId;
     try {
         if (action === 'refresh') {
-            await loadSchoolDeviceAgent(state.schoolCode, { keepTab: true });
+            await refreshAll();
             return;
         }
-        if (action === 'gen-code') {
-            const purposeInput = window.prompt('授权码用途：输入 register（首次安装绑定）或 rebind（授权改绑），默认 register', 'register');
-            if (purposeInput === null) return;
-            const purpose = (purposeInput || '').trim() || 'register';
-            if (!['register', 'rebind'].includes(purpose)) throw new Error('用途只能是 register 或 rebind');
-            const note = window.prompt('授权码备注（可留空）', '') || '';
-            const res = await api(`/schools/${encodeURIComponent(state.schoolCode)}/device-agent/authorization-codes`, {
-                method: 'POST',
-                body: { purpose, note: note.trim() || undefined },
-            });
-            state.lastCode = res;
-            state.tab = 'bindings';
-            notify('✅ 授权码已生成（仅本次显示，请立即复制）', 'success');
-            await refreshCodes();
-            renderPanel();
+        if (action === 'download-guide') {
+            const md = buildDeviceAgentGuideMd({ origin: typeof window !== 'undefined' ? window.location.origin : '' });
+            const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `device-agent-api-guide-${new Date().toISOString().slice(0, 10)}.md`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            notify('已生成维护程序接口说明 MD 文档', 'success');
+            return;
+        }
+        if (action === 'select-agent') {
+            state.tab = 'events';
+            await loadAgentDetail(id);
+            return;
+        }
+        if (action === 'close-detail') {
+            state.selectedAgentId = null;
+            state.detail = null;
+            state.events = [];
+            state.commands = [];
+            state.bindings = [];
+            renderDetail();
+            return;
+        }
+        if (action === 'refresh-detail') {
+            await loadAgentDetail();
+            await loadAgents();
             return;
         }
         if (action === 'copy-code') {
@@ -416,18 +707,19 @@ async function handleAction(action, id) {
             if (!window.confirm('确定撤销该授权码？撤销后无法再用于安装或改绑。')) return;
             await api(`/device-agent/authorization-codes/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: {} });
             notify('✅ 授权码已撤销', 'success');
-            await refreshCodes();
-            renderPanel();
+            state.lastCode = null;
+            await loadCodes();
             return;
         }
-        if (!agentId) throw new Error('尚未选择守护程序');
+        const agentId = id || state.selectedAgentId;
+        if (!agentId) throw new Error('未选择守护程序');
         if (['start', 'stop', 'restart', 'wake', 'query-status', 'maintenance', 'disable', 'rebind'].includes(action)) {
             if (action === 'stop' && !window.confirm('确定远程安全关闭检测软件？关闭后将持久化为人工停用，不会自动拉起。')) return;
             if (action === 'restart' && !window.confirm('确定远程重启检测软件？检测任务执行中会被拒绝。')) return;
             if (action === 'disable' && !window.confirm('确定注销该旧 Agent？注销后其密钥立即失效、未执行指令全部取消，历史仍保留可查。')) return;
             let body = {};
             if (action === 'maintenance') {
-                if (detail?.maintenance_mode === true) {
+                if (state.detail?.maintenance_mode === true) {
                     if (!window.confirm('确定退出维护模式？退出后恢复正常自动守护与远程控制。')) return;
                     body = { enabled: false };
                 } else {
@@ -437,7 +729,7 @@ async function handleAction(action, id) {
                 }
             }
             if (action === 'rebind') {
-                const target = window.prompt(`输入目标学校代码（当前 ${state.schoolCode}）：`, '');
+                const target = window.prompt(`输入目标学校代码（当前 ${state.detail?.school?.code || ''}）：`, '');
                 if (!target) return;
                 const reason = window.prompt('改绑原因（写入绑定历史与审计）', '') || '';
                 body = { target_school_code: target.trim(), reason: reason.trim() || undefined };
@@ -445,105 +737,119 @@ async function handleAction(action, id) {
             const res = await api(`/device-agents/${encodeURIComponent(agentId)}/${action}`, { method: 'POST', body });
             if (action === 'rebind') {
                 notify(`✅ 已改绑到 ${res.school?.code || ''}（绑定版本 v${res.binding_version}）`, 'success');
-                state.lastCode = null;
-                await loadSchoolDeviceAgent(state.schoolCode);
+                await refreshAll();
+                await loadAgentDetail(agentId);
                 return;
             }
             if (action === 'disable') {
                 notify('✅ 守护程序已注销', 'success');
-                await loadSchoolDeviceAgent(state.schoolCode);
+                await refreshAll();
+                await loadAgentDetail(agentId);
                 return;
             }
-            if (res.command_id) {
-                notify(`✅ 指令已下发（${res.type} · ${res.status}${res.deduplicated ? ' · 复用未过期指令' : ''}）`, 'success');
-            } else {
-                notify('✅ 操作成功', 'success');
-            }
-            await loadAgent();
+            notify(res.command_id
+                ? `✅ 指令已下发（${res.type} · ${res.status}${res.deduplicated ? ' · 复用未过期指令' : ''}）`
+                : '✅ 操作成功', 'success');
+            await loadAgentDetail(agentId);
+            await loadAgents();
         }
     } catch (e) {
         notify(`操作失败：${e.message}`, 'error');
     }
 }
 
-async function refreshCodes() {
-    if (!state.schoolCode) return;
-    try {
-        const res = await api(`/schools/${encodeURIComponent(state.schoolCode)}/device-agent/authorization-codes`);
-        state.codes = Array.isArray(res.items) ? res.items : [];
-    } catch {
-        state.codes = [];
+function bindHostEvents(host) {
+    if (!host || host.dataset.daBound === '1') return;
+    host.dataset.daBound = '1';
+    host.addEventListener('click', async (event) => {
+        const tabBtn = event.target.closest('[data-da-tab]');
+        if (tabBtn) {
+            state.tab = tabBtn.getAttribute('data-da-tab');
+            renderDetail();
+            return;
+        }
+        const btn = event.target.closest('[data-da-act]');
+        if (!btn || btn.disabled) return;
+        await handleAction(btn.getAttribute('data-da-act'), btn.getAttribute('data-id'));
+    });
+    host.addEventListener('change', async (event) => {
+        if (event.target.id === 'daFilterSchool') {
+            state.filterSchool = event.target.value;
+            renderAgents();
+        } else if (event.target.id === 'daFilterStatus') {
+            state.filterStatus = event.target.value;
+            renderAgents();
+        } else if (event.target.id === 'daCodeSchool') {
+            state.codesSchool = event.target.value;
+            state.lastCode = null;
+            await loadCodes();
+        }
+    });
+    host.addEventListener('submit', async (event) => {
+        if (event.target.id !== 'daCodeForm') return;
+        event.preventDefault();
+        const schoolCode = document.getElementById('daCodeSchool')?.value || '';
+        if (!schoolCode) {
+            notify('请先选择学校', 'error');
+            return;
+        }
+        const purpose = document.getElementById('daCodePurpose')?.value || 'register';
+        const ttlHours = Number(document.getElementById('daCodeTtl')?.value || '24');
+        const note = (document.getElementById('daCodeNote')?.value || '').trim();
+        if (!Number.isFinite(ttlHours) || ttlHours < 1 || ttlHours > 168) {
+            notify('有效期需为 1~168 小时', 'error');
+            return;
+        }
+        try {
+            const res = await api(`/schools/${encodeURIComponent(schoolCode)}/device-agent/authorization-codes`, {
+                method: 'POST',
+                body: { purpose, ttl_seconds: Math.round(ttlHours * 3600), note: note || undefined },
+            });
+            state.codesSchool = schoolCode;
+            state.lastCode = res;
+            const noteInput = document.getElementById('daCodeNote');
+            if (noteInput) noteInput.value = '';
+            await loadCodes();
+            notify('✅ 授权码已生成（仅本次显示，请立即复制）', 'success');
+        } catch (e) {
+            notify(`生成失败：${e.message}`, 'error');
+        }
+    });
+}
+
+export async function loadDeviceAgentAdminView() {
+    renderSkeleton();
+    const host = document.getElementById('adminViewDeviceAgent');
+    bindHostEvents(host);
+    await refreshAll();
+}
+
+export function initDeviceAgentAdminView({ API_BASE, authHeaders, notify: notifyImpl }) {
+    apiBase = API_BASE || '';
+    authHeadersFn = authHeaders;
+    notifyFn = notifyImpl;
+    renderSkeleton();
+    const host = document.getElementById('adminViewDeviceAgent');
+    if (!host) return;
+    bindHostEvents(host);
+    // 一级菜单点击后立即刷新；页面加载时也预载（视图隐藏不影响）
+    const navBtn = document.querySelector('.admin-sidebar__item[data-view="deviceagent"]');
+    if (navBtn && navBtn.dataset.daNavBound !== '1') {
+        navBtn.dataset.daNavBound = '1';
+        navBtn.addEventListener('click', () => {
+            setTimeout(() => { loadDeviceAgentAdminView().catch(() => {}); }, 0);
+        });
+    }
+    loadDeviceAgentAdminView().catch(() => {});
+    if (!state.pollTimer) {
+        state.pollTimer = setInterval(() => {
+            if (host.classList.contains('hidden')) return;
+            if (state.detailLoading) return;
+            loadAgents().then(() => {
+                if (state.selectedAgentId) loadAgentDetail(state.selectedAgentId).catch(() => {});
+            }).catch(() => {});
+        }, 6000);
     }
 }
 
-async function loadAgent() {
-    if (!state.selectedAgentId) return;
-    try {
-        const id = encodeURIComponent(state.selectedAgentId);
-        const [detail, eventsRes, commandsRes, bindingsRes] = await Promise.all([
-            api(`/device-agents/${id}`),
-            api(`/device-agents/${id}/events?limit=20`),
-            api(`/device-agents/${id}/commands?limit=20`),
-            api(`/device-agents/${id}/bindings`),
-        ]);
-        state.detail = detail;
-        state.events = Array.isArray(eventsRes.items) ? eventsRes.items : [];
-        state.commands = Array.isArray(commandsRes.items) ? commandsRes.items : [];
-        state.bindings = Array.isArray(bindingsRes.items) ? bindingsRes.items : [];
-    } catch (e) {
-        state.detail = null;
-        state.events = [];
-        state.commands = [];
-        state.bindings = [];
-        if (e.status === 404) {
-            state.selectedAgentId = null;
-        } else {
-            throw e;
-        }
-    }
-    renderPanel();
-}
-
-export async function loadSchoolDeviceAgent(schoolCode, opts = {}) {
-    if (!schoolCode) return;
-    const changed = state.schoolCode !== schoolCode;
-    state.schoolCode = schoolCode;
-    if (changed) {
-        state.agents = [];
-        state.selectedAgentId = null;
-        state.detail = null;
-        state.events = [];
-        state.commands = [];
-        state.bindings = [];
-        state.lastCode = null;
-        state.error = '';
-        if (!opts.keepTab) state.tab = 'events';
-    }
-    state.loading = true;
-    state.refreshing = true;
-    renderPanel();
-    try {
-        const list = await api(`/device-agents?school_code=${encodeURIComponent(schoolCode)}&limit=100`);
-        state.agents = Array.isArray(list.items) ? list.items : [];
-        if (!state.agents.some((a) => a.agent_id === state.selectedAgentId)) {
-            const activeAgent = state.agents.find((a) => a.status === 'active') || state.agents[0];
-            state.selectedAgentId = activeAgent ? activeAgent.agent_id : null;
-        }
-        await refreshCodes();
-        state.error = '';
-        state.detail = null;
-        if (state.selectedAgentId) {
-            await loadAgent();
-        } else {
-            renderPanel();
-        }
-    } catch (e) {
-        state.error = e.message || '加载设备守护状态失败';
-    } finally {
-        state.loading = false;
-        state.refreshing = false;
-        renderPanel();
-    }
-}
-
-export default { initDeviceAgentView, loadSchoolDeviceAgent };
+export default { initDeviceAgentAdminView, loadDeviceAgentAdminView, buildDeviceAgentGuideMd, DEVICE_AGENT_ENDPOINTS, DEVICE_AGENT_ERRORS };

@@ -8,7 +8,6 @@ import { applyAdminTheme, highlightThemePreset, initThemePresets } from '../admi
 import { initPreviewIframe, renderPreview } from '../preview.js';
 import { loadCustomization } from '../customization/loadSave.js';
 import { loadUsers } from './schoolUsersView.js';
-import { loadSchoolDeviceAgent } from './deviceAgentView.js';
 import { schoolLoginUrl, loadSchools, loadRecycleBin } from './schoolsListView.js';
 import { mountBadgeEditor, openBadgeEditor } from '/js/utils/schoolCustomization/badgeEditor.js';
 import { setSchoolInfo, notifySchoolInfoChanged } from '/js/utils/schoolCustomization.js';
@@ -257,7 +256,6 @@ function switchTab(tab) {
     }
     if (tab === 'users') loadUsers();
     if (tab === 'login') loginStyleDesigner.load(state.currentSchoolCode);
-    if (tab === 'deviceagent') loadSchoolDeviceAgent(state.currentSchoolCode);
     if (tab === 'backup') backupManager.load();
 }
 
@@ -282,7 +280,7 @@ function leaveDetail() {
 }
 
 function switchSchoolsSubview(subName) {
-    const detailSubviews = ['basic', 'custom', 'login', 'users', 'backup', 'deviceagent'];
+    const detailSubviews = ['basic', 'custom', 'login', 'users', 'backup'];
     const isDetail = detailSubviews.includes(subName);
 
     const toolbar = document.getElementById('schoolsToolbar');

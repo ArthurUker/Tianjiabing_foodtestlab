@@ -945,12 +945,11 @@ model DeviceAgentAuthorizationCode {
    - **守护程序**：`● 在线`（绿）/ `● 连接异常`（黄）/ `● 离线`（红）/ `未绑定`（灰）；可按学校关联列表聚合：无 Agent=未绑定；任一在线=在线；无在线但有异常=连接异常；全部离线=离线；多 Agent hover 显示明细。
    - **检测软件**：`● 正常`（绿）/ `● 异常退出` / `● 卡死无响应` / `● 主动关闭` / `● 恢复中` / `● 未知`（灰）；多 Agent 时显示最严重状态并计数。
    - 操作列：已有"管理"或新增"查看"跳转到学校详情对应模块；不改变既有学校管理流程。
-2. **学校详情 / 新增「守护程序与检测软件」模块**（建议放在学校基本信息下或独立 Tab）：
-   - 顶栏：默认按一校一个 Agent 直接展示（若历史存在多个 Agent 再出现选择下拉，展示 `agent_id / hostname / agent_name`）；状态双徽章（守护程序 在线/异常/离线、检测软件 正常/异常/主动关闭/恢复中/未知）；版本号。
-   - 信息卡字段：所属学校、`agent_id`、工控机主机名、Agent 版本、最后心跳（"3 秒前"动态/刷新）、绑定版本、运行时长、`desired_state`、`maintenance_mode`、`process_id`、`api_status`、`task_status`、`restart_count`、`last_error`、最近状态上报时间。
-   - 操作（超管）：`启动`、`关闭`、`重启`、`唤醒`、`刷新状态`、`维护模式`（进入/退出，可选同时安全关闭）、`生成绑定授权码`、`改绑学校`（确认+原因+审计）、`注销旧 Agent`；按钮受服务端状态约束（离线/任务中/维护时相应按钮禁用并展示原因；后端仍强制校验）。
-   - 次级 Tab/区域：**运行日志**（事件时间线：异常/恢复/指令/绑定变更，来自 `DeviceAgentEvent`）、**绑定信息与历史**（当前绑定 + `DeviceAgentBinding` 记录、改绑/注销入口、待使用授权码）。
-   - 页面数据接口用 §4.4；可选定时刷新 5–10 秒（与现有管理页轮询风格一致），仅在有 Agent 模块打开时轮询。
+2. **超管左侧一级菜单「设备守护（维护程序）」（2026-12-22 调整，不放在学校详情内）**：
+   - 原因：全平台所有学校共用同一套维护程序接口（`/api/open/device-agent/*` + `/api/admin/device-agents/*`），学校由平台签发的授权码/凭证绑定解析，不按学校分路径；管理入口必须是平台超管级一级菜单，不能嵌在学校配置里。
+   - 页面结构：KPI 总览（已绑定/在线/离线或异常/检测软件异常）→ 维护程序接口使用与对接说明（可展开 + 「生成接口说明 MD」导出）→ 绑定授权码管理（选择学校生成 register/rebind 一次性授权码、默认 24 小时、列表与撤销、明文仅展示一次并复制）→ 全平台守护程序列表（按学校/状态筛选、跨学校展示）→ 选中 Agent 的详情与操作（启动/关闭/重启/唤醒/刷新状态/维护模式/改绑学校/注销旧 Agent、运行日志/指令记录/绑定历史）。
+   - 信息卡字段：所属学校、`agent_id`、工控机主机名、Agent 版本、最后心跳、绑定版本、运行时长、`desired_state`、`maintenance_mode`、`process_id`、`api_status`、`task_status`、`restart_count`、`last_error`、最近状态上报时间。
+   - 学校列表保留「守护程序」「检测软件」只读状态列作为总览，不提供学校内管理入口；页面数据接口用 §4.4，仅视图可见时每 6 秒刷新。
 3. 权限：平台超管（现有超管鉴权中间件）；所有危险操作二次确认并写审计日志；普通学校账号本期不开放远程启停（后续如需可在学校端只读查看，另评审）。
 4. 与联机检测页（学校端）：保持左侧一级菜单「联机检测」与现有交互；增加"唤醒"能力调用后的等待提示（§5.6）；不改变联机录入/运行状态/结果图形化页面本身。
 
@@ -1124,7 +1123,7 @@ model DeviceAgentAuthorizationCode {
   - 默认值按评审结论：授权码默认 86400 秒（24h）、一次性；维护模式禁止自动/远程启停（允许查询与退出维护）；任务执行中拒绝 STOP/RESTART；人工停用 `desired_state=stopped` 拒绝 WAKE；改绑（授权码或超管直改）递增 `binding_version` 并取消旧版本 pending 指令。
 - **通知与扫描**：`backend/lib/deviceAgentNotifier.js`（钉钉三级分群环境变量 + 未配级别回退现有 `DINGTALK_WEBHOOK_URL/SECRET`，超限合并摘要）；`backend/lib/deviceAgentScanner.js`（5 秒扫描：abnormal/offline/重复离线提醒去重、过期指令/授权码处理、事件/指令 90 天保留清理）；在 `server.js` 启动。
 - **联机检测协同**：`backend/routes/pathogenOnlineRoutes.js` 新增 `POST /api/pathogen-online/devices/:deviceId/wake-agent` 与 `GET /api/pathogen-online/devices/:deviceId/wake-status`，`GET /devices` 附带 `guard` 概览；`frontend/js/modules/PathogenOnline.js` 工作站离线/上位机未运行时先唤醒并显示等待，待设备心跳就绪 + 软件 running 后自动入队；等待上限 60 秒未启动则页面提示 + `SOFTWARE_NOT_STARTED` 事件 + 钉钉告警，不创建无效任务。
-- **管理端**：`frontend/js/modules/adminSchools/views/deviceAgentView.js`（学校详情「设备守护」/「守护程序与检测软件」模块：状态徽章、信息卡、远程启停/维护/改绑/注销、授权码生成/撤销、运行日志/指令记录/绑定与授权码）；`schoolsListView.js` + `admin-schools.html` 学校列表新增「守护程序」「检测软件」状态列。
+- **管理端**：超管左侧新增一级菜单「设备守护（维护程序）」，`frontend/js/modules/adminSchools/views/deviceAgentView.js` 实现平台级统一管理页（全平台守护程序列表按学校/状态筛选、远程启停/维护/改绑/注销、绑定授权码按学校生成/撤销、运行日志/指令记录/绑定历史、统一接口说明与 MD 导出）；学校详情不放入口；`schoolsListView.js` + `admin-schools.html` 学校列表保留「守护程序」「检测软件」只读状态列。
 - **测试**：`backend/tests/device-agent/deviceAgent.unit.test.mjs`（11 项）、`backend/tests/device-agent/deviceAgent.integration.test.mjs`（隔离库全流程）、`tests/frontend/deviceAgentView.test.js`（4 项）、`tests/frontend/pathogenOnline.test.js`（新增唤醒流程 2 项）；`npm run build` 通过；隔离库验证新迁移逐租户回放与 `syncAllTenantSchemas` 门禁通过。
 - **部署注记**：发布需执行 `prisma migrate deploy`（public）+ `npm run db:sync`（各租户空表对齐，新迁移为 `@scope: both`）+ `prisma generate`，并同步 `dist/` 与重建后的 `frontend/css/tailwind.css`。
 

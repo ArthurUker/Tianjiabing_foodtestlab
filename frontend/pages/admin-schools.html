@@ -125,9 +125,6 @@
                         <button class="admin-sidebar__subitem" data-subview="users" data-desc="管理当前学校的内部用户账号、角色与权限分配。" type="button">
                             <i class="fas fa-users"></i><span class="admin-sidebar__subitem-label">用户管理</span>
                         </button>
-                        <button class="admin-sidebar__subitem" data-subview="deviceagent" data-desc="查看当前学校设备守护程序（Agent）与检测软件运行状态，下发远程启停/维护指令、生成绑定授权码与改绑。" type="button">
-                            <i class="fas fa-shield-alt"></i><span class="admin-sidebar__subitem-label">设备守护</span>
-                        </button>
                         <!-- 学校配置内移除「备份运维」项（详见上方 P-Sidebar 注释） -->
                     </div>
                 </div>
@@ -216,6 +213,11 @@
                      配置全平台通用联机密钥（X-Online-Key）与联机设备↔学校绑定台账。 -->
                 <button class="admin-sidebar__item" data-view="pathogenonline" data-desc="病原体联机检测：管理全平台通用联机密钥、联机设备与学校绑定，以及现场工作站心跳与断网补传接口。" type="button">
                     <i class="fas fa-satellite-dish"></i><span class="admin-sidebar__item-label">病原体联机</span>
+                </button>
+                <!-- 设备守护（维护程序，2026-12-22）：平台级一级菜单，全平台所有学校共用同一套接口；
+                     学校由平台签发的授权码/凭证绑定解析，不按学校分路径，也不放在学校详情内。 -->
+                <button class="admin-sidebar__item" data-view="deviceagent" data-desc="设备守护（维护程序）：全平台学校共用同一套接口；管理守护程序状态、远程启停/维护/改绑、绑定授权码与接口说明。" type="button">
+                    <i class="fas fa-shield-alt"></i><span class="admin-sidebar__item-label">设备守护（维护程序）</span>
                 </button>
                 <!-- 测试报告：二级菜单（测试任务 / 问题反馈 / 问题总览）。
                      TR-Rewrite：原生视图模块，废弃 iframe + test-report.html + docs 产物。
@@ -817,9 +819,6 @@
             </div>
 
             <!-- Tab: 运维备份（P1：仅平台超管，模块渲染面板） -->
-            <div id="tab-deviceagent" class="tab-content hidden">
-                <div id="schoolDeviceAgentPanel" class="space-y-4"></div>
-            </div>
             <div id="tab-backup" class="tab-content hidden"></div>
 
             <!-- Tab: 用户管理 -->
@@ -1101,7 +1100,7 @@
         import { initPathogenDeviceView } from '/js/modules/adminSchools/views/pathogenDeviceView.js';
         // 「病原体联机」独立视图（2026-12-17：通用联机密钥 + 联机设备↔学校绑定）
         import { initPathogenOnlineAdminView } from '/js/modules/adminSchools/views/pathogenOnlineAdminView.js';
-        import { initDeviceAgentView } from '/js/modules/adminSchools/views/deviceAgentView.js';
+        import { initDeviceAgentAdminView } from '/js/modules/adminSchools/views/deviceAgentView.js';
         // 病原体设备 · 二级菜单「原始上报报文」（2026-11-03，方案 B 归档，仅超管可见）
         import { initPathogenPayloadView } from '/js/modules/adminSchools/views/payloadArchiveView.js';
         // 「测试报告」三视图（TR-Rewrite：测试任务 / 问题反馈 / 问题总览）
@@ -1204,7 +1203,7 @@
         initPathogenDeviceView({ API_BASE, authHeaders, notify: showNotice });
         // 病原体联机视图（独立一级菜单：通用联机密钥 + 联机设备绑定，super_admin 专属）
         initPathogenOnlineAdminView({ API_BASE, authHeaders, notify: showNotice });
-        initDeviceAgentView({ API_BASE, authHeaders, notify: showNotice });
+        initDeviceAgentAdminView({ API_BASE, authHeaders, notify: showNotice });
         // 原始上报报文面板（依赖设备视图已渲染的 DOM，故紧随其后初始化）
         initPathogenPayloadView({ API_BASE, authHeaders, notify: showNotice });
         initKpiPoller();
@@ -1978,6 +1977,7 @@
     <section id="adminViewLinks" class="admin-view hidden" data-view="links"></section>
     <section id="adminViewPathogenDevices" class="admin-view hidden" data-view="pathogendevices"></section>
     <section id="adminViewPathogenOnline" class="admin-view hidden" data-view="pathogenonline"></section>
+    <section id="adminViewDeviceAgent" class="admin-view hidden" data-view="deviceagent"></section>
 
     <!-- 测试报告视图（TR-Rewrite）：
          原生三视图（测试任务 / 问题反馈 / 问题总览），由 views/testReports/ 模块
