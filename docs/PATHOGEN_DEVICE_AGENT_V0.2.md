@@ -208,8 +208,8 @@ Agent 运行在同一台工控机上，通过**本机本地接口**（非公网�
 - **格式**：JSON UTF-8，所有时间字段 ISO-8601 UTC（如 `2026-12-22T05:48:00Z`）；请求体上限建议 64KB；HTTPS only。
 - **响应风格**（与现有开放接口一致）：成功直接返回业务对象；失败返回 `{ "error": "可读中文说明", "code": "MACHINE_CODE" }` + 对应 HTTP 状态码。
 - **认证**：
-  - `register` / `rebind`：一次性学校绑定授权码 `authorization_code`（无需已有 Agent 凭证；`rebind` 仍需原 Agent key 证明身份）；
-  - 其余 Agent 接口：请求头 `X-Agent-Id: <agent_id>` + `X-Agent-Key: <dga_...>`，服务端按 `key_hash` 查 `DeviceAgent` 并校验 `status=active`；
+  - 授权码预览和首次注册使用 `Content-Type: application/json`，在 JSON 请求体中提供完整 `authorization_code`；
+  - 改绑、心跳、软件状态、事件和指令接口使用请求头 `X-Agent-Id: <agent_id>` 和 `X-Agent-Key: <dga_...>`。改绑同时在 JSON 请求体中提供目标学校的 `rebind` 授权码；
   - 管理端接口：平台超管 JWT（现有 `requirePlatformSuperAdmin` 中间件）；
   - **学校身份不信任客户端**：注册/改绑由授权码决定目标学校；心跳/状态/事件/指令一律用服务端查到的 `agent.school_id`；请求体即使带 `school_id`/`school_code` 也忽略（或在严格模式下报 `SCHOOL_MISMATCH`）。
 - **时钟**：所有响应带 `server_time`；过期/有效期以服务端时间为准。Agent 需根据 `server_time` 校正本地偏差（命令 TTL 120 秒，偏差过大不得执行并上报）。
@@ -253,6 +253,16 @@ Agent 运行在同一台工控机上，通过**本机本地接口**（非公网�
 
 无 Agent 凭证；body `{ "authorization_code": "dgc_..." }` → 返回 `{ "school": {id, code, name}, "purpose": "register", "expires_at": ... }`。安装器用它把「绑定学校」字段显示出来供操作员确认（"首次安装时能够选择并绑定学校"：学校由管理员签发的授权码确定，安装界面展示并确认，避免未授权枚举全部学校；如产品坚持下拉列表，需另设安装会话令牌，本期不默认开放）。
 
+超管在「设备守护（维护程序）→ 绑定授权码管理」选择目标学校，签发 `register` 授权码。用 Postman 时选 POST 和 Body → raw → JSON，或用以下命令，先将示例值换成完整授权码。
+
+```bash
+curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorization-codes/preview' \
+  -H 'Content-Type: application/json' \
+  --data-raw '{"authorization_code":"替换为完整的 dgc_ 授权码"}'
+```
+
+预览成功返回 HTTP `200`，授权码仍可用。确认 `school.code` 和 `purpose=register` 后，将 URL 改为 `/api/open/device-agent/register` 并发送同一请求体。首次注册返回 HTTP `201` 并消耗一次性授权码。
+
 #### 首次安装向导界面字段（Agent 安装器，非 FoodSentinel 接口）
 
 | 字段 | 必填 | 校验/说明 |
@@ -269,7 +279,7 @@ Agent 运行在同一台工控机上，通过**本机本地接口**（非公网�
 
 #### 4.3.1 `POST /api/open/device-agent/register` — 首次安装注册并绑定学校
 
-认证：无（凭一次性授权码 `purpose=register`）。限流：同 IP 建议 10 次/分钟。
+使用 JSON 请求体里的 `authorization_code` 认证，授权码用途为 `register`。同 IP 默认每分钟最多 10 次。
 
 请求：
 
@@ -633,7 +643,7 @@ Agent 运行在同一台工控机上，通过**本机本地接口**（非公网�
 
 | HTTP | 错误码 | 触发场景 / 说明 | 调用方处理 |
 |---|---|---|---|
-| 400 | `VALIDATION_ERROR` | JSON 字段缺失/类型不符/超长 | 修正请求 |
+| 400 | `VALIDATION_ERROR` | JSON 格式无效或字段缺失/类型不符/超长 | 修正请求 |
 | 400 | `INVALID_COMMAND_TYPE` | 管理端创建未知指令类型 | 修正 |
 | 401 | `MISSING_AGENT_AUTH` | 缺少 `X-Agent-Id`/`X-Agent-Key` | 检查配置/重新注册 |
 | 401 | `INVALID_AGENT_KEY` | key 不匹配/已轮换 | 停止请求并告警；重新绑定/轮换 |
@@ -652,7 +662,9 @@ Agent 运行在同一台工控机上，通过**本机本地接口**（非公网�
 | 410 | `AUTHORIZATION_CODE_USED` | 授权码已使用 | 向超管重新申请 |
 | 410 | `AUTHORIZATION_CODE_EXPIRED` | 授权码过期 | 重新申请 |
 | 410 | `AUTHORIZATION_CODE_REVOKED` | 授权码被撤销 | 重新申请 |
-| 404/410 | `AUTHORIZATION_CODE_INVALID` | 授权码不存在/用途不符 | 检查输入/申请正确用途（register/rebind） |
+| 404 | `AUTHORIZATION_CODE_INVALID` | 格式有效的授权码没有对应签发记录 | 核对平台域名和完整授权码 |
+| 410 | `AUTHORIZATION_CODE_INVALID` | 缺少 `authorization_code`、格式无效或用途不符 | 检查 JSON 请求体和授权码用途 |
+| 413 | `VALIDATION_ERROR` | 请求体超过 64 KB | 缩小报文，事件分批提交 |
 | 429 | `RATE_LIMITED` | 注册/心跳/指令轮询过于频繁 | 按 `Retry-After` 退避 |
 | 500 | `INTERNAL_ERROR` | 服务端异常（含审计写失败可告警） | 指数退避重试（幂等） |
 

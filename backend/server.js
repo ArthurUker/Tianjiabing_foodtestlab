@@ -201,7 +201,16 @@ app.use('/api/feedback', express.json({ limit: process.env.BODY_LIMIT_FEEDBACK |
 app.use('/api/open/pathogen-device', express.json({ limit: '2mb' }))
 app.use('/api/open/pathogen-online/results', express.json({ limit: '2mb' }))
 app.use(['/api/pathogen-online', '/api/open/pathogen-online'], express.json({ limit: '32kb' }))
-app.use('/api/open/device-agent', express.json({ limit: '64kb' }))
+// 此处的解析错误发生在 Device Agent 路由之前，按开放接口协议就地返回。
+app.use('/api/open/device-agent', express.json({ limit: '64kb' }), (err, _req, res, next) => {
+    if (err.type === 'entity.parse.failed') {
+        return res.status(400).json({ error: 'JSON 格式无效', code: 'VALIDATION_ERROR' })
+    }
+    if (err.type === 'entity.too.large') {
+        return res.status(413).json({ error: '请求体超过 64KB 上限', code: 'VALIDATION_ERROR' })
+    }
+    next(err)
+})
 // Compact recognition metadata only. Original photographs use a separate raw
 // binary parser on the authenticated endpoint, never base64 JSON.
 app.use('/api/colloidal', express.json({ limit: '32kb' }))

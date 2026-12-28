@@ -134,6 +134,8 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         expect(host.textContent).toContain('在线');
         expect(host.textContent).toContain('正常');
         expect(host.querySelector('#daGuideContent').textContent).toContain('/api/open/device-agent/register');
+        expect(host.querySelector('#daGuideContent pre').textContent).toContain('{"authorization_code":"替换为完整的 dgc_ 授权码"}');
+        expect(host.querySelector('#daGuideContent').textContent).toContain('HTTP 201');
         expect(calls.every((c) => !c.url.includes('/device-agent') || c.headers.Authorization === 'Bearer admin-token')).toBe(true);
         expect(calls.some((c) => c.url.endsWith('/api/admin/schools'))).toBe(true);
         expect(calls.some((c) => c.url.includes('/api/admin/device-agents?limit=100'))).toBe(true);
@@ -205,6 +207,11 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         const md = buildDeviceAgentGuideMd({ origin: 'https://foodsentinel.digifluidic.com' });
         expect(md).toContain('https://foodsentinel.digifluidic.com/api/open/device-agent');
         expect(md).toContain('/api/open/device-agent/register');
+        expect(md).toContain("curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorization-codes/preview'");
+        expect(md).toContain("-H 'Content-Type: application/json'");
+        expect(md).toContain("--data-raw '{\"authorization_code\":\"替换为完整的 dgc_ 授权码\"}'");
+        expect(md).toContain('注册返回 HTTP 201');
+        expect(md).toContain('| `VALIDATION_ERROR` | 413 |');
         expect(md).toContain('AUTHORIZATION_CODE_USED');
         expect(DEVICE_AGENT_ENDPOINTS.length).toBeGreaterThanOrEqual(10);
     });

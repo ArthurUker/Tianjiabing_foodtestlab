@@ -69,9 +69,23 @@ const EVENT_LABEL = {
     SOFTWARE_NOT_STARTED: '检测软件未能启动',
 };
 
+const PREVIEW_PATH = '/api/open/device-agent/authorization-codes/preview';
+const REGISTER_PATH = '/api/open/device-agent/register';
+const INITIAL_REQUEST = '设置 Content-Type: application/json，把完整的 dgc_ 授权码填入 JSON 请求体的 authorization_code 字段。';
+const PREVIEW_RESPONSE = '预览返回 HTTP 200，显示学校、用途和过期时间，授权码仍可用于注册。';
+const REGISTER_RESPONSE = '注册返回 HTTP 201，一次性授权码随即被消费。保存返回的 agent_id、agent_key 和 binding_version，其中密钥明文仅返回一次。';
+
+function buildPreviewCommand(origin) {
+    return [
+        `curl -i '${origin}${PREVIEW_PATH}' \\`,
+        "  -H 'Content-Type: application/json' \\",
+        `  --data-raw '${JSON.stringify({ authorization_code: '替换为完整的 dgc_ 授权码' })}'`,
+    ].join('\n');
+}
+
 export const DEVICE_AGENT_ENDPOINTS = [
-    ['POST', '/api/open/device-agent/authorization-codes/preview', '无凭证，仅凭一次性授权码确认目标学校（安装向导展示绑定学校）'],
-    ['POST', '/api/open/device-agent/register', '首次安装注册并绑定学校（授权码 purpose=register），返回 agent_id/agent_key（明文仅一次）'],
+    ['POST', PREVIEW_PATH, '用 JSON 请求体 authorization_code 确认目标学校，HTTP 200，授权码不消费'],
+    ['POST', REGISTER_PATH, '用 JSON 请求体 authorization_code 完成首次绑定，HTTP 201，返回 Agent 凭据和绑定版本'],
     ['POST', '/api/open/device-agent/rebind', '已有 Agent 凭 X-Agent-Id/X-Agent-Key + 目标学校 rebind 授权码改绑学校'],
     ['POST', '/api/open/device-agent/heartbeat', '守护程序心跳（默认 10 秒）；>30 秒异常、>60 秒离线；返回 server_time/config'],
     ['POST', '/api/open/device-agent/software/status', '检测软件运行态/期望状态/维护模式/API/任务状态上报（变化即时、至少 30 秒一次）'],
@@ -90,7 +104,8 @@ export const DEVICE_AGENT_ENDPOINTS = [
 ];
 
 export const DEVICE_AGENT_ERRORS = [
-    ['VALIDATION_ERROR', '400', '字段缺失/类型不符/超长'],
+    ['VALIDATION_ERROR', '400', 'JSON 格式无效，或字段缺失、类型不符、超长'],
+    ['VALIDATION_ERROR', '413', '请求体超过 64 KB'],
     ['INVALID_COMMAND_TYPE', '400', '不支持的指令类型'],
     ['MISSING_AGENT_AUTH', '401', '缺少 X-Agent-Id / X-Agent-Key'],
     ['INVALID_AGENT_KEY', '401', 'Agent 凭据无效'],
@@ -107,12 +122,13 @@ export const DEVICE_AGENT_ERRORS = [
     ['AUTHORIZATION_CODE_USED', '410', '授权码已使用'],
     ['AUTHORIZATION_CODE_EXPIRED', '410', '授权码已过期'],
     ['AUTHORIZATION_CODE_REVOKED', '410', '授权码已撤销'],
-    ['AUTHORIZATION_CODE_INVALID', '404/410', '授权码不存在或用途不符'],
+    ['AUTHORIZATION_CODE_INVALID', '404', '格式有效的授权码没有对应签发记录'],
+    ['AUTHORIZATION_CODE_INVALID', '410', '缺少 authorization_code、格式无效或用途不符'],
     ['RATE_LIMITED', '429', '请求过于频繁'],
 ];
 
 export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
-    const base = origin || '<平台域名>';
+    const base = origin || 'https://<平台域名>';
     const lines = [
         '# FoodSentinel 设备守护程序（Device Agent）接口使用与对接说明',
         '',
@@ -124,7 +140,7 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '- open 接口基址：`' + base + '/api/open/device-agent`；admin 管理接口基址：`' + base + '/api/admin`。',
         '- 学校归属：由平台超管签发的授权码绑定到学校（`School.id`），运行时由 `X-Agent-Id` + `X-Agent-Key` 解析该 Agent 绑定的学校；服务端不信任客户端自报学校。',
         '- Agent 不绑定检测设备编号；检测设备编号仍由联机检测接口一（`/api/open/pathogen-online/*`，`X-Device-No`）按报文携带。',
-        '- 认证：`register`/`rebind` 使用一次性授权码；其余 Agent 接口使用 `X-Agent-Id` + `X-Agent-Key`（`dga_...`，仅注册时明文返回一次）；管理端使用平台超管 JWT。',
+        '- 认证：预览和首次注册使用 JSON 请求体的 `authorization_code`。改绑还需已有 Agent 的 `X-Agent-Id` 和 `X-Agent-Key` 请求头。心跳、状态、事件和指令接口使用这两个请求头。管理端使用平台超管 JWT。',
         '- 时间：ISO-8601 UTC；所有响应带 `server_time`；指令默认 120 秒有效。',
         '',
         '## 2. 接口清单',
@@ -136,9 +152,18 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '## 3. 接入流程',
         '',
         '1. 超管在控制台「设备守护（维护程序）」页的「绑定授权码管理」选择学校，生成 `register` 授权码（默认 24 小时有效、一次性）。',
-        '2. 现场安装 Agent 输入授权码：先调 `authorization-codes/preview` 展示并确认绑定学校，再调 `register` 获取 `agent_id` 与 `agent_key`（明文仅本次返回，请安全保存）。',
-        '3. Agent 运行后：每 10 秒 `heartbeat`；检测软件状态变化即时、至少每 30 秒 `software/status`；异常通过 `events` 上报（可按原 `event_id`/`occurred_at` 断网补传）；每 5 秒轮询 `commands/pending`，执行后 `commands/result` 回执。',
-        '4. 更换绑定学校：超管为目标学校生成 `rebind` 授权码由 Agent 调 `rebind`，或超管在 Agent 详情中直接改绑；`binding_version` 递增，旧版本未执行指令自动失效。',
+        '2. 用 Postman 测试时，选择 POST 和 Body → raw → JSON。' + INITIAL_REQUEST,
+        '',
+        '```bash',
+        buildPreviewCommand(base),
+        '```',
+        '',
+        PREVIEW_RESPONSE,
+        '',
+        '3. 确认学校与 `register` 用途后，把请求的 URL 换成 `' + base + REGISTER_PATH + '`，使用同一个 JSON 请求体。' + REGISTER_RESPONSE,
+        '4. 首次心跳调用 `POST ' + base + '/api/open/device-agent/heartbeat`，在请求头设置 `X-Agent-Id` 和 `X-Agent-Key`，请求体发送注册返回的整数 `binding_version`，例如 `{"binding_version":1}`。成功返回 HTTP 200。',
+        '5. Agent 运行后每 10 秒发心跳。检测软件状态变化时立即上报，平时至少每 30 秒上报一次。事件可按原 `event_id` 和 `occurred_at` 补传。每 5 秒轮询指令，执行后提交回执。',
+        '6. 更换绑定学校时，超管为目标学校生成 `rebind` 授权码供 Agent 改绑，也可在 Agent 详情中直接改绑。改绑后 `binding_version` 递增，旧版本未执行指令自动失效。',
         '',
         '## 4. 默认参数',
         '',
@@ -258,11 +283,17 @@ function renderKpis() {
 function renderGuide() {
     const host = document.getElementById('daGuideContent');
     if (!host) return;
+    const origin = window.location.origin;
     host.innerHTML = `
         <div class="text-xs text-gray-500 mb-3">
             全平台所有学校共用同一套接口：open 面 <code class="font-mono">${escapeHtml(apiBase)}/api/open/device-agent/*</code>，
             管理面 <code class="font-mono">${escapeHtml(apiBase)}/api/admin/device-agents/*</code>。
             学校归属由平台签发的授权码绑定并在运行时按 Agent 凭证解析（不信任客户端自报）；Agent 不绑定检测设备编号。
+        </div>
+        <div class="mb-3 text-sm text-gray-700">
+            <p>用 Postman 测试时，选择 POST 和 Body → raw → JSON。${INITIAL_REQUEST}</p>
+            <pre class="my-2 overflow-x-auto rounded border border-gray-200 bg-gray-50 p-3 text-xs"><code>${escapeHtml(buildPreviewCommand(origin))}</code></pre>
+            <p>${PREVIEW_RESPONSE} 确认学校和用途后，把 URL 改为 <code>${escapeHtml(origin + REGISTER_PATH)}</code>，同一个 JSON 请求体可直接用于首次注册。${REGISTER_RESPONSE}</p>
         </div>
         <div class="overflow-x-auto">
             <table class="glass-table">
@@ -271,7 +302,7 @@ function renderGuide() {
             </table>
         </div>
         <div class="mt-3 text-xs text-gray-500">
-            认证：<code>register</code>/<code>rebind</code> 用一次性授权码；其余 Agent 接口用 <code>X-Agent-Id</code> + <code>X-Agent-Key</code>；超管接口用登录 JWT。
+            心跳、状态、事件、指令和改绑需要 <code>X-Agent-Id</code> 与 <code>X-Agent-Key</code> 请求头。改绑还需在 JSON 请求体中提供授权码。超管接口使用登录 JWT。
             默认：心跳 10s、异常 30s、离线 60s、重复提醒 10min、指令 TTL 120s、授权码 24h、事件/指令保留 90 天。
         </div>`;
 }
