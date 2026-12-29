@@ -136,6 +136,7 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         expect(host.querySelector('#daGuideContent').textContent).toContain('/api/open/device-agent/register');
         expect(host.querySelector('#daGuideContent pre').textContent).toContain('{"authorization_code":"替换为完整的 dgc_ 授权码"}');
         expect(host.querySelector('#daGuideContent').textContent).toContain('HTTP 201');
+        expect(host.querySelectorAll('[data-da-example]')).toHaveLength(24);
         expect(calls.every((c) => !c.url.includes('/device-agent') || c.headers.Authorization === 'Bearer admin-token')).toBe(true);
         expect(calls.some((c) => c.url.endsWith('/api/admin/schools'))).toBe(true);
         expect(calls.some((c) => c.url.includes('/api/admin/device-agents?limit=100'))).toBe(true);
@@ -207,7 +208,7 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         const md = buildDeviceAgentGuideMd({ origin: 'https://foodsentinel.digifluidic.com' });
         expect(md).toContain('https://foodsentinel.digifluidic.com/api/open/device-agent');
         expect(md).toContain('/api/open/device-agent/register');
-        expect(md).toContain("curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorization-codes/preview'");
+        expect(md).toContain("curl -i -X POST 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorization-codes/preview'");
         expect(md).toContain("-H 'Content-Type: application/json'");
         expect(md).toContain("--data-raw '{\"authorization_code\":\"替换为完整的 dgc_ 授权码\"}'");
         expect(md).toContain('注册返回 HTTP 201');
@@ -215,6 +216,17 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         expect(md).toContain('Agent 在线状态由 `/heartbeat` 单独更新');
         expect(md).toContain('| `VALIDATION_ERROR` | 413 |');
         expect(md).toContain('AUTHORIZATION_CODE_USED');
-        expect(DEVICE_AGENT_ENDPOINTS.length).toBeGreaterThanOrEqual(10);
+        const blocks = md.split(/^#### /m).slice(1);
+        expect(blocks).toHaveLength(24);
+        for (const [method, path, title] of DEVICE_AGENT_ENDPOINTS) {
+            const example = blocks.find(block => block.startsWith(`${title} · ${method} ${path}\n`));
+            expect(example).toBeDefined();
+            expect(example).toContain(`curl -i -X ${method}`);
+            expect(example).toMatch(/HTTP (200|201) 回执示例/);
+            const request = example.split('```bash\n')[1].split('```')[0];
+            expect(request.includes('--data-raw')).toBe(method === 'POST');
+            expect(request.includes('Authorization: Bearer')).toBe(path.startsWith('/api/admin/'));
+            expect(request.includes('X-Agent-Key:')).toBe(path.startsWith('/api/open/') && !path.endsWith('/preview') && !path.endsWith('/register'));
+        }
     });
 });

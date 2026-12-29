@@ -4,6 +4,14 @@
 // 页面包含：守护程序总览（按学校/状态筛选）、远程管理（启停/重启/唤醒/查询/维护/改绑/注销）、
 // 绑定授权码管理（选择学校生成/列表/撤销）、运行日志/指令/绑定历史、接口说明与 MD 导出。
 import { escapeHtml } from '../ui.js';
+import {
+    buildDeviceAgentExampleCommand,
+    DEVICE_AGENT_EXAMPLE_GROUPS,
+    DEVICE_AGENT_EXAMPLE_INTRO,
+    DEVICE_AGENT_PREVIEW_PATH as PREVIEW_PATH,
+    DEVICE_AGENT_REGISTER_PATH as REGISTER_PATH,
+    DEVICE_AGENT_SOFTWARE_STATUS_PATH as SOFTWARE_STATUS_PATH,
+} from './deviceAgentGuideExamples.js';
 
 const AGENT_STATUS = {
     online: ['在线', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
@@ -69,41 +77,14 @@ const EVENT_LABEL = {
     SOFTWARE_NOT_STARTED: '检测软件未能启动',
 };
 
-const PREVIEW_PATH = '/api/open/device-agent/authorization-codes/preview';
-const REGISTER_PATH = '/api/open/device-agent/register';
-const SOFTWARE_STATUS_PATH = '/api/open/device-agent/software/status';
 const SOFTWARE_STATUS_EXAMPLE = '{"binding_version":1,"software_status":"stopped","desired_state":"running","process_id":null}';
 const INITIAL_REQUEST = '设置 Content-Type: application/json，把完整的 dgc_ 授权码填入 JSON 请求体的 authorization_code 字段。';
 const PREVIEW_RESPONSE = '预览返回 HTTP 200，显示学校、用途和过期时间，授权码仍可用于注册。';
 const REGISTER_RESPONSE = '注册返回 HTTP 201，一次性授权码随即被消费。保存返回的 agent_id、agent_key 和 binding_version，其中密钥明文仅返回一次。';
 
-function buildPreviewCommand(origin) {
-    return [
-        `curl -i '${origin}${PREVIEW_PATH}' \\`,
-        "  -H 'Content-Type: application/json' \\",
-        `  --data-raw '${JSON.stringify({ authorization_code: '替换为完整的 dgc_ 授权码' })}'`,
-    ].join('\n');
-}
-
-export const DEVICE_AGENT_ENDPOINTS = [
-    ['POST', PREVIEW_PATH, '用 JSON 请求体 authorization_code 确认目标学校，HTTP 200，授权码不消费'],
-    ['POST', REGISTER_PATH, '用 JSON 请求体 authorization_code 完成首次绑定，HTTP 201，返回 Agent 凭据和绑定版本'],
-    ['POST', '/api/open/device-agent/rebind', '已有 Agent 凭 X-Agent-Id/X-Agent-Key + 目标学校 rebind 授权码改绑学校'],
-    ['POST', '/api/open/device-agent/heartbeat', '守护程序心跳（默认 10 秒）；>30 秒异常、>60 秒离线；返回 server_time/config'],
-    ['POST', SOFTWARE_STATUS_PATH, '上报检测软件实际运行态，变化时立即上报、至少 30 秒一次。字段 software_status 兼容 status'],
-    ['POST', '/api/open/device-agent/events', '异常/恢复事件批量上报（按 event_id 去重，支持断网补传）'],
-    ['GET', '/api/open/device-agent/commands/pending', '轮询待执行指令（默认 5 秒）；未回执前持续返回，指令 TTL 默认 120 秒'],
-    ['POST', '/api/open/device-agent/commands/result', '指令执行结果回执（同结果幂等，不同结果 409 冲突）'],
-    ['POST', '/api/admin/schools/{school_code}/device-agent/authorization-codes', '超管：为指定学校生成一次性绑定授权码（默认 24 小时有效）'],
-    ['GET', '/api/admin/schools/{school_code}/device-agent/authorization-codes', '超管：查看该校授权码列表（不含明文）'],
-    ['POST', '/api/admin/device-agent/authorization-codes/{id}/revoke', '超管：撤销未使用授权码'],
-    ['GET', '/api/admin/device-agents', '超管：守护程序列表（支持 school_code/status 筛选）'],
-    ['GET', '/api/admin/device-agents/{agent_id}', '超管：详情（身份、学校、运行态、最近事件/指令/绑定）'],
-    ['GET', '/api/admin/device-agents/{agent_id}/events|commands|bindings', '超管：运行日志/指令历史/绑定历史'],
-    ['POST', '/api/admin/device-agents/{agent_id}/start|stop|restart|wake|query-status|maintenance', '超管：远程指令（维护/任务/人工停用保护在服务端与 Agent 双层校验）'],
-    ['POST', '/api/admin/device-agents/{agent_id}/disable', '超管：注销旧 Agent（密钥立即失效、未执行指令取消、历史保留）'],
-    ['POST', '/api/admin/device-agents/{agent_id}/rebind', '超管：直接改绑学校（写绑定历史/审计、递增 binding_version、取消旧指令）'],
-];
+const examples = DEVICE_AGENT_EXAMPLE_GROUPS.flatMap(group => group.examples);
+const previewExample = examples.find(example => example.path === PREVIEW_PATH);
+export const DEVICE_AGENT_ENDPOINTS = examples.map(({ method, path, title }) => [method, path, title]);
 
 export const DEVICE_AGENT_ERRORS = [
     ['VALIDATION_ERROR', '400', 'JSON 格式无效，或字段缺失、类型不符、超长'],
@@ -143,7 +124,7 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '- 学校归属：由平台超管签发的授权码绑定到学校（`School.id`），运行时由 `X-Agent-Id` + `X-Agent-Key` 解析该 Agent 绑定的学校；服务端不信任客户端自报学校。',
         '- Agent 不绑定检测设备编号；检测设备编号仍由联机检测接口一（`/api/open/pathogen-online/*`，`X-Device-No`）按报文携带。',
         '- 认证：预览和首次注册使用 JSON 请求体的 `authorization_code`。改绑还需已有 Agent 的 `X-Agent-Id` 和 `X-Agent-Key` 请求头。心跳、状态、事件和指令接口使用这两个请求头。管理端使用平台超管 JWT。',
-        '- 时间：ISO-8601 UTC；所有响应带 `server_time`；指令默认 120 秒有效。',
+        '- 时间字段使用 ISO 8601 UTC。指令默认 120 秒有效。',
         '',
         '## 2. 接口清单',
         '',
@@ -157,7 +138,7 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '2. 用 Postman 测试时，选择 POST 和 Body → raw → JSON。' + INITIAL_REQUEST,
         '',
         '```bash',
-        buildPreviewCommand(base),
+        buildDeviceAgentExampleCommand(base, previewExample),
         '```',
         '',
         PREVIEW_RESPONSE,
@@ -186,6 +167,31 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '',
         '- 严重：`DINGTALK_DEVICE_AGENT_SEVERE_WEBHOOK_URL` / `_SECRET`；警告：`DINGTALK_DEVICE_AGENT_WARNING_WEBHOOK_URL` / `_SECRET`；信息/恢复：`DINGTALK_DEVICE_AGENT_INFO_WEBHOOK_URL` / `_SECRET`。',
         '- 未配置的级别自动回退现有单群机器人 `DINGTALK_WEBHOOK_URL` / `DINGTALK_SECRET`；超限时合并摘要，避免刷屏。',
+        '',
+        '## 7. 逐接口请求与回执示例',
+        '',
+        DEVICE_AGENT_EXAMPLE_INTRO,
+        '',
+        ...DEVICE_AGENT_EXAMPLE_GROUPS.flatMap(group => [
+            `### ${group.title}`,
+            '',
+            ...group.examples.flatMap(example => [
+                `#### ${example.title} · ${example.method} ${example.path}`,
+                '',
+                '```bash',
+                buildDeviceAgentExampleCommand(base, example),
+                '```',
+                '',
+                `HTTP ${example.status} 回执示例`,
+                '',
+                '```json',
+                JSON.stringify(example.response, null, 2),
+                '```',
+                '',
+                example.note,
+                '',
+            ]),
+        ]),
         '',
         '完整设计见文档 `docs/PATHOGEN_DEVICE_AGENT_V0.2.md`。',
     ];
@@ -297,15 +303,23 @@ function renderGuide() {
         </div>
         <div class="mb-3 text-sm text-gray-700">
             <p>用 Postman 测试时，选择 POST 和 Body → raw → JSON。${INITIAL_REQUEST}</p>
-            <pre class="my-2 overflow-x-auto rounded border border-gray-200 bg-gray-50 p-3 text-xs"><code>${escapeHtml(buildPreviewCommand(origin))}</code></pre>
+            <pre class="my-2 overflow-x-auto rounded border border-gray-200 bg-gray-50 p-3 text-xs"><code>${escapeHtml(buildDeviceAgentExampleCommand(origin, previewExample))}</code></pre>
             <p>${PREVIEW_RESPONSE} 确认学校和用途后，把 URL 改为 <code>${escapeHtml(origin + REGISTER_PATH)}</code>，同一个 JSON 请求体可直接用于首次注册。${REGISTER_RESPONSE}</p>
             <p class="mt-2">检测软件状态用 POST <code>${escapeHtml(SOFTWARE_STATUS_PATH)}</code>，JSON 示例 <code>${escapeHtml(SOFTWARE_STATUS_EXAMPLE)}</code>。<code>status</code> 也可用，两个字段同时发送时须一致。守护进程即使发现检测软件已停止，仍应每 10 秒发送 <code>/heartbeat</code>。</p>
         </div>
-        <div class="overflow-x-auto">
-            <table class="glass-table">
-                <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
-                <tbody>${DEVICE_AGENT_ENDPOINTS.map(([m, p, d]) => `<tr><td class="font-mono text-xs">${escapeHtml(m)}</td><td class="font-mono text-xs">${escapeHtml(p)}</td><td class="text-xs text-gray-600">${escapeHtml(d)}</td></tr>`).join('')}</tbody>
-            </table>
+        <div class="text-sm text-gray-700">
+            <p class="my-2">${DEVICE_AGENT_EXAMPLE_INTRO}</p>
+            ${DEVICE_AGENT_EXAMPLE_GROUPS.map(group => `
+                <h4 class="mt-4 mb-2 font-semibold">${escapeHtml(group.title)}</h4>
+                ${group.examples.map(example => `
+                    <details class="my-2 rounded border border-gray-200 p-2" data-da-example>
+                        <summary class="cursor-pointer">${escapeHtml(example.title)} <code>${escapeHtml(`${example.method} ${example.path}`)}</code></summary>
+                        <pre class="my-2 overflow-x-auto rounded bg-gray-50 p-3 text-xs"><code>${escapeHtml(buildDeviceAgentExampleCommand(origin, example))}</code></pre>
+                        <p>HTTP ${example.status} 回执示例</p>
+                        <pre class="my-2 overflow-x-auto rounded bg-gray-50 p-3 text-xs"><code>${escapeHtml(JSON.stringify(example.response, null, 2))}</code></pre>
+                        <p>${escapeHtml(example.note)}</p>
+                    </details>`).join('')}
+            `).join('')}
         </div>
         <div class="mt-3 text-xs text-gray-500">
             心跳、状态、事件、指令和改绑需要 <code>X-Agent-Id</code> 与 <code>X-Agent-Key</code> 请求头。改绑还需在 JSON 请求体中提供授权码。超管接口使用登录 JWT。
