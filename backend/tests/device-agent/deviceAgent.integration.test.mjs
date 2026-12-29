@@ -182,6 +182,28 @@ test('Device Agent V0.2：授权码绑定、双接口、远程指令、维护/�
   assert.equal(detail1.body.agent_key, undefined)
   assert.equal((await api.post('/api/open/device-agent/software/status').set(agentHeaders).send({ software_status: 'bad' })).status, 400)
 
+  const fieldReport = {
+    binding_version: 1, status: 'stopped', desired_state: 'running', maintenance_mode: false,
+    api_status: 'healthy', task_status: 'idle', process_id: null, restart_count: 1,
+    last_error: null, reported_at: '2026-12-29T07:23:27.058Z',
+  }
+  const aliasReport = await api.post('/api/open/device-agent/software/status').set(agentHeaders).send(fieldReport)
+  assert.equal(aliasReport.status, 200)
+  assert.equal(aliasReport.body.accepted, true)
+  const stopped = await admin(api.get(`/api/admin/device-agents/${agentId}`))
+  assert.equal(stopped.body.software.status, 'stopped')
+  assert.equal(stopped.body.software.desired_state, 'running')
+  assert.equal(stopped.body.software.process_id, null)
+  assert.equal(stopped.body.software.restart_count, 1)
+  assert.equal(stopped.body.software.reported_at, aliasReport.body.server_time)
+  assert.equal(stopped.body.last_heartbeat_at, detail1.body.last_heartbeat_at)
+  const conflictingReport = await api.post('/api/open/device-agent/software/status').set(agentHeaders).send({ ...fieldReport, software_status: 'running' })
+  assert.equal(conflictingReport.status, 400)
+  assert.equal(conflictingReport.body.code, 'VALIDATION_ERROR')
+  assert.equal((await prisma.deviceAgentRuntime.findUnique({ where: { agent_id: agentId } })).software_status, 'stopped')
+  assert.equal((await api.post('/api/open/device-agent/software/status').set(agentHeaders)
+    .send({ binding_version: 1, software_status: 'running', process_id: 1234, restart_count: 0 })).status, 200)
+
   // 事件批量上报：去重 + 服务端定级 + 拒绝非法
   const evId = randomUUID()
   const evRes = await api.post('/api/open/device-agent/events').set(agentHeaders).send({

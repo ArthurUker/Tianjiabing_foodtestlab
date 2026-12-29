@@ -412,8 +412,7 @@ curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorizatio
   "api_status": "healthy",
   "task_status": "idle",
   "restart_count": 0,
-  "last_error": null,
-  "timestamp": "2026-12-22T05:48:00Z"
+  "last_error": null
 }
 ```
 
@@ -421,7 +420,7 @@ curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorizatio
 
 | 字段 | 取值 | 说明 |
 |---|---|---|
-| `software_status` | `running` / `starting` / `restarting` / `stopped` / `crashed` / `unresponsive` / `unknown` | 检测软件实际运行态；`unresponsive` 表示进程存在但健康检查连续失败（卡死） |
+| `software_status` | `running` / `starting` / `restarting` / `stopped` / `crashed` / `unresponsive` / `unknown` | 检测软件实际运行态。接受 `status` 作为兼容字段。两个字段同时存在且不同则返回 `400 VALIDATION_ERROR`。`unresponsive` 表示进程存在但健康检查连续失败（卡死） |
 | `desired_state` | `running` / `stopped` | Agent 本地持久化的期望状态；平台指令执行后由 Agent 写回并上报（**以 Agent 本地持久化记录为准，平台镜像核对**） |
 | `maintenance_mode` | bool | 是否处于维护模式（自动恢复/自动唤醒/远程启停均被禁止，直至退出维护） |
 | `api_status` | `healthy` / `unhealthy` / `unreachable` / `unknown` | 检测软件本机健康 API 探测结果；不能只看进程存在 |
@@ -432,7 +431,7 @@ curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorizatio
 响应 `200`：`{ "accepted": true, "server_time": "..." }`。
 
 规则：
-- 更新 `DeviceAgentRuntime` 全部状态快照与 `software_reported_at`；
+- 以服务端收到请求的时间更新 `software_reported_at`。`last_heartbeat_at` 由 `/heartbeat` 单独更新。即使检测软件已停止，守护程序也应继续每 10 秒发送心跳；
 - 校验 `binding_version`；若与 Agent 当前绑定不一致返回 `409 BINDING_CHANGED`；
 - 当状态变化或定期上报内容与上次相比发生关键跃迁时，触发事件与钉钉（去重见 §7.2），Agent 同时用 `events` 上报详细事件；服务端负责最终状态列与告警判定；
 - `desired_state`/`maintenance_mode` 由 Agent 上报为准：平台管理操作通过指令修改，Agent 执行成功后更新本地并上报，防止离线/重启后状态不一致。

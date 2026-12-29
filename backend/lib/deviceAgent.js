@@ -208,7 +208,11 @@ export function makeAgentError(status, code, message, extra = null) {
  */
 export function validateSoftwareStatus(body) {
   if (!isPlainObject(body)) return { ok: false, message: '请求体必须为 JSON 对象' }
-  if (!SOFTWARE_STATUSES.has(body.software_status)) return { ok: false, message: 'software_status 取值无效' }
+  if (body.software_status !== undefined && body.status !== undefined && body.software_status !== body.status) {
+    return { ok: false, message: 'software_status 与 status 的取值必须一致' }
+  }
+  const softwareStatus = body.software_status === undefined ? body.status : body.software_status
+  if (!SOFTWARE_STATUSES.has(softwareStatus)) return { ok: false, message: 'software_status 取值无效' }
   if (body.desired_state !== undefined && !DESIRED_STATES.has(body.desired_state)) {
     return { ok: false, message: 'desired_state 取值无效' }
   }
@@ -244,7 +248,7 @@ export function validateSoftwareStatus(body) {
     value: {
       binding_version: body.binding_version ?? null,
       software_version: softwareVersion.value,
-      software_status: body.software_status,
+      software_status: softwareStatus,
       desired_state: body.desired_state ?? null,
       maintenance_mode: body.maintenance_mode ?? null,
       process_id: processId == null ? null : processId,

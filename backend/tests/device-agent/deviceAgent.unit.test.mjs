@@ -59,6 +59,11 @@ test('凭据/授权码格式：AGT-8hex、dga_ / dgc_ 前缀且哈希口径一�
 
 test('软件状态校验：枚举/类型/长度', () => {
   assert.equal(validateSoftwareStatus({ software_status: 'running', desired_state: 'running', api_status: 'healthy', task_status: 'idle', maintenance_mode: false }).ok, true)
+  assert.equal(validateSoftwareStatus({ status: 'stopped' }).value.software_status, 'stopped')
+  assert.equal(validateSoftwareStatus({ status: 'stopped', software_status: 'stopped' }).ok, true)
+  assert.equal(validateSoftwareStatus({ status: 'stopped', software_status: 'running' }).ok, false)
+  assert.equal(validateSoftwareStatus({ status: 'bogus' }).ok, false)
+  assert.equal(validateSoftwareStatus({ status: 'stopped', software_status: null }).ok, false)
   assert.equal(validateSoftwareStatus({ software_status: 'bogus' }).ok, false)
   assert.equal(validateSoftwareStatus({ software_status: 'running', desired_state: 'paused' }).ok, false)
   assert.equal(validateSoftwareStatus({ software_status: 'running', maintenance_mode: 'yes' }).ok, false)

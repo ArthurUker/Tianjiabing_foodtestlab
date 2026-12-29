@@ -211,6 +211,8 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         expect(md).toContain("-H 'Content-Type: application/json'");
         expect(md).toContain("--data-raw '{\"authorization_code\":\"替换为完整的 dgc_ 授权码\"}'");
         expect(md).toContain('注册返回 HTTP 201');
+        expect(md).toContain('{"binding_version":1,"software_status":"stopped","desired_state":"running","process_id":null}');
+        expect(md).toContain('Agent 在线状态由 `/heartbeat` 单独更新');
         expect(md).toContain('| `VALIDATION_ERROR` | 413 |');
         expect(md).toContain('AUTHORIZATION_CODE_USED');
         expect(DEVICE_AGENT_ENDPOINTS.length).toBeGreaterThanOrEqual(10);

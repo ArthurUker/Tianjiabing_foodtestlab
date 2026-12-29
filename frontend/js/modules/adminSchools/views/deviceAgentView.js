@@ -15,7 +15,7 @@ const SOFTWARE_STATUS = {
     running: ['正常', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
     starting: ['启动中', 'bg-blue-50 text-blue-700 border-blue-200'],
     restarting: ['重启中', 'bg-blue-50 text-blue-700 border-blue-200'],
-    stopped: ['主动关闭', 'bg-gray-100 text-gray-600 border-gray-200'],
+    stopped: ['已停止', 'bg-gray-100 text-gray-600 border-gray-200'],
     crashed: ['异常退出', 'bg-red-50 text-red-700 border-red-200'],
     unresponsive: ['卡死无响应', 'bg-orange-50 text-orange-700 border-orange-200'],
     unknown: ['未知', 'bg-gray-100 text-gray-500 border-gray-200'],
@@ -71,6 +71,8 @@ const EVENT_LABEL = {
 
 const PREVIEW_PATH = '/api/open/device-agent/authorization-codes/preview';
 const REGISTER_PATH = '/api/open/device-agent/register';
+const SOFTWARE_STATUS_PATH = '/api/open/device-agent/software/status';
+const SOFTWARE_STATUS_EXAMPLE = '{"binding_version":1,"software_status":"stopped","desired_state":"running","process_id":null}';
 const INITIAL_REQUEST = '设置 Content-Type: application/json，把完整的 dgc_ 授权码填入 JSON 请求体的 authorization_code 字段。';
 const PREVIEW_RESPONSE = '预览返回 HTTP 200，显示学校、用途和过期时间，授权码仍可用于注册。';
 const REGISTER_RESPONSE = '注册返回 HTTP 201，一次性授权码随即被消费。保存返回的 agent_id、agent_key 和 binding_version，其中密钥明文仅返回一次。';
@@ -88,7 +90,7 @@ export const DEVICE_AGENT_ENDPOINTS = [
     ['POST', REGISTER_PATH, '用 JSON 请求体 authorization_code 完成首次绑定，HTTP 201，返回 Agent 凭据和绑定版本'],
     ['POST', '/api/open/device-agent/rebind', '已有 Agent 凭 X-Agent-Id/X-Agent-Key + 目标学校 rebind 授权码改绑学校'],
     ['POST', '/api/open/device-agent/heartbeat', '守护程序心跳（默认 10 秒）；>30 秒异常、>60 秒离线；返回 server_time/config'],
-    ['POST', '/api/open/device-agent/software/status', '检测软件运行态/期望状态/维护模式/API/任务状态上报（变化即时、至少 30 秒一次）'],
+    ['POST', SOFTWARE_STATUS_PATH, '上报检测软件实际运行态，变化时立即上报、至少 30 秒一次。字段 software_status 兼容 status'],
     ['POST', '/api/open/device-agent/events', '异常/恢复事件批量上报（按 event_id 去重，支持断网补传）'],
     ['GET', '/api/open/device-agent/commands/pending', '轮询待执行指令（默认 5 秒）；未回执前持续返回，指令 TTL 默认 120 秒'],
     ['POST', '/api/open/device-agent/commands/result', '指令执行结果回执（同结果幂等，不同结果 409 冲突）'],
@@ -162,7 +164,10 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '',
         '3. 确认学校与 `register` 用途后，把请求的 URL 换成 `' + base + REGISTER_PATH + '`，使用同一个 JSON 请求体。' + REGISTER_RESPONSE,
         '4. 首次心跳调用 `POST ' + base + '/api/open/device-agent/heartbeat`，在请求头设置 `X-Agent-Id` 和 `X-Agent-Key`，请求体发送注册返回的整数 `binding_version`，例如 `{"binding_version":1}`。成功返回 HTTP 200。',
-        '5. Agent 运行后每 10 秒发心跳。检测软件状态变化时立即上报，平时至少每 30 秒上报一次。事件可按原 `event_id` 和 `occurred_at` 补传。每 5 秒轮询指令，执行后提交回执。',
+        '5. 用相同的 Agent 请求头向 `' + base + SOFTWARE_STATUS_PATH + '` 发 POST。状态变化时立即发送，平时至少每 30 秒发送一次。请求示例：`' + SOFTWARE_STATUS_EXAMPLE + '`。返回 HTTP 200 和 `{"accepted":true}` 表示平台已接收。当前 Agent 使用的 `status` 字段同样可用。若同时发送 `software_status` 和 `status`，两个值必须一致。',
+        '',
+        '   Agent 在线状态由 `/heartbeat` 单独更新。检测软件停止时，守护程序也应继续按默认 10 秒间隔发心跳。事件可按原 `event_id` 和 `occurred_at` 补传。每 5 秒轮询指令，执行后提交回执。',
+        '',
         '6. 更换绑定学校时，超管为目标学校生成 `rebind` 授权码供 Agent 改绑，也可在 Agent 详情中直接改绑。改绑后 `binding_version` 递增，旧版本未执行指令自动失效。',
         '',
         '## 4. 默认参数',
@@ -294,6 +299,7 @@ function renderGuide() {
             <p>用 Postman 测试时，选择 POST 和 Body → raw → JSON。${INITIAL_REQUEST}</p>
             <pre class="my-2 overflow-x-auto rounded border border-gray-200 bg-gray-50 p-3 text-xs"><code>${escapeHtml(buildPreviewCommand(origin))}</code></pre>
             <p>${PREVIEW_RESPONSE} 确认学校和用途后，把 URL 改为 <code>${escapeHtml(origin + REGISTER_PATH)}</code>，同一个 JSON 请求体可直接用于首次注册。${REGISTER_RESPONSE}</p>
+            <p class="mt-2">检测软件状态用 POST <code>${escapeHtml(SOFTWARE_STATUS_PATH)}</code>，JSON 示例 <code>${escapeHtml(SOFTWARE_STATUS_EXAMPLE)}</code>。<code>status</code> 也可用，两个字段同时发送时须一致。守护进程即使发现检测软件已停止，仍应每 10 秒发送 <code>/heartbeat</code>。</p>
         </div>
         <div class="overflow-x-auto">
             <table class="glass-table">
