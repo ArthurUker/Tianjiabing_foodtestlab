@@ -6,6 +6,12 @@
 import { escapeHtml } from '../ui.js';
 import {
     buildDeviceAgentExampleCommand,
+    COMMAND_RESULT_BY_TYPE,
+    COMMAND_RESULT_CODES,
+    COMMAND_RESULT_FIELDS,
+    COMMAND_RESULT_PAYLOADS,
+    COMMAND_RESULT_RULES,
+    COMMAND_STATUS_LABELS,
     DEVICE_AGENT_EXAMPLE_GROUPS,
     DEVICE_AGENT_EXAMPLE_INTRO,
     DEVICE_AGENT_PREVIEW_PATH as PREVIEW_PATH,
@@ -53,6 +59,16 @@ const COMMAND_STATUS_CLS = {
     expired: 'bg-gray-100 text-gray-600',
     cancelled: 'bg-gray-100 text-gray-600',
 };
+const COMMAND_GUIDE_TITLE = '指令回传与结果解读';
+const COMMAND_GUIDE_TABLES = [
+    { headers: ['回传字段', '填写要求'], rows: COMMAND_RESULT_FIELDS.map(([field, rule]) => [`\`${field}\``, rule]) },
+    { headers: ['指令', '成功判据', '可回传结果码'], rows: COMMAND_RESULT_BY_TYPE.map(([type, label, condition, codes]) => [
+        `${label}（\`${type}\`）`, condition, codes.map(code => `\`${code}\``).join('、'),
+    ]) },
+    { headers: ['结果码', 'status', '页面显示说明'], rows: Object.entries(COMMAND_RESULT_CODES).map(([code, [status, description]]) => [
+        `\`${code}\``, `\`${status}\`（${COMMAND_STATUS_LABELS[status]}）`, description,
+    ]) },
+];
 const EVENT_LABEL = {
     AGENT_INSTALLED: '完成安装并绑定学校',
     AGENT_REBOUND: '绑定学校发生变更',
@@ -157,7 +173,7 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
         '- 软件检查 2 秒、API 健康检查 5 秒、状态上报周期 30 秒、指令轮询 5 秒、指令 TTL 120 秒。',
         '- 授权码默认 24 小时有效；事件/指令默认保留 90 天；离线事件队列建议 ≥1000 条/≥7 天。',
         '',
-        '## 5. 错误码',
+        '## 5. HTTP 请求错误码',
         '',
         '| 错误码 | HTTP | 说明 |',
         '|---|---|---|',
@@ -193,6 +209,19 @@ export function buildDeviceAgentGuideMd({ origin = '' } = {}) {
             ]),
         ]),
         '',
+        `## 8. ${COMMAND_GUIDE_TITLE}`,
+        '',
+        ...COMMAND_RESULT_RULES.map(rule => `- ${rule}`),
+        '',
+        ...COMMAND_GUIDE_TABLES.flatMap(({ headers, rows }) => [
+            `| ${headers.join(' | ')} |`,
+            `| ${headers.map(() => '---').join(' | ')} |`,
+            ...rows.map(row => `| ${row.join(' | ')} |`),
+            '',
+        ]),
+        ...COMMAND_RESULT_PAYLOADS.flatMap(([label, payload]) => [
+            `**${label}的请求体**`, '', '```json', JSON.stringify(payload, null, 2), '```', '',
+        ]),
         '完整设计见文档 `docs/PATHOGEN_DEVICE_AGENT_V0.2.md`。',
     ];
     return lines.join('\n');
@@ -307,6 +336,22 @@ function renderGuide() {
             <p>${PREVIEW_RESPONSE} 确认学校和用途后，把 URL 改为 <code>${escapeHtml(origin + REGISTER_PATH)}</code>，同一个 JSON 请求体可直接用于首次注册。${REGISTER_RESPONSE}</p>
             <p class="mt-2">检测软件状态用 POST <code>${escapeHtml(SOFTWARE_STATUS_PATH)}</code>，JSON 示例 <code>${escapeHtml(SOFTWARE_STATUS_EXAMPLE)}</code>。<code>status</code> 也可用，两个字段同时发送时须一致。守护进程即使发现检测软件已停止，仍应每 10 秒发送 <code>/heartbeat</code>。</p>
         </div>
+        <section class="my-4 text-sm text-gray-700" aria-labelledby="daCommandGuideTitle">
+            <h4 id="daCommandGuideTitle" class="mb-2 font-semibold">${COMMAND_GUIDE_TITLE}</h4>
+            <ul class="list-disc pl-5 space-y-1">
+                ${COMMAND_RESULT_RULES.map(rule => `<li>${escapeHtml(rule)}</li>`).join('')}
+            </ul>
+            ${COMMAND_GUIDE_TABLES.map(({ headers, rows }) => `
+                <div class="my-3 overflow-x-auto"><table class="glass-table">
+                    <thead><tr>${headers.map(header => `<th scope="col">${escapeHtml(header)}</th>`).join('')}</tr></thead>
+                    <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${escapeHtml(cell).replace(/\x60([^\x60]+)\x60/g, '<code>$1</code>')}</td>`).join('')}</tr>`).join('')}</tbody>
+                </table></div>`).join('')}
+            ${COMMAND_RESULT_PAYLOADS.map(([label, payload]) => `
+                <details class="my-2 rounded border border-gray-200 p-2">
+                    <summary class="cursor-pointer">${escapeHtml(label)}的请求体</summary>
+                    <pre class="my-2 overflow-x-auto rounded bg-gray-50 p-3 text-xs"><code>${escapeHtml(JSON.stringify(payload, null, 2))}</code></pre>
+                </details>`).join('')}
+        </section>
         <div class="text-sm text-gray-700">
             <p class="my-2">${DEVICE_AGENT_EXAMPLE_INTRO}</p>
             ${DEVICE_AGENT_EXAMPLE_GROUPS.map(group => `
@@ -321,6 +366,13 @@ function renderGuide() {
                     </details>`).join('')}
             `).join('')}
         </div>
+        <details class="my-3 rounded border border-gray-200 p-2 text-sm text-gray-700">
+            <summary class="cursor-pointer font-semibold">HTTP 请求错误码</summary>
+            <div class="mt-2 overflow-x-auto"><table class="glass-table">
+                <thead><tr><th scope="col">错误码</th><th scope="col">HTTP</th><th scope="col">说明</th></tr></thead>
+                <tbody>${DEVICE_AGENT_ERRORS.map(([code, status, description]) => `<tr><td><code>${escapeHtml(code)}</code></td><td>${escapeHtml(status)}</td><td>${escapeHtml(description)}</td></tr>`).join('')}</tbody>
+            </table></div>
+        </details>
         <div class="mt-3 text-xs text-gray-500">
             心跳、状态、事件、指令和改绑需要 <code>X-Agent-Id</code> 与 <code>X-Agent-Key</code> 请求头。改绑还需在 JSON 请求体中提供授权码。超管接口使用登录 JWT。
             默认：心跳 10s、异常 30s、离线 60s、重复提醒 10min、指令 TTL 120s、授权码 24h、事件/指令保留 90 天。
@@ -401,7 +453,8 @@ function renderDetail() {
         ['commands', `指令记录（${state.commands.length}）`],
         ['bindings', `绑定历史（${state.bindings.length}）`],
     ];
-    const tabBody = state.tab === 'commands' ? renderCommands(state.commands)
+    const openReceipts = new Set(Array.from(host.querySelectorAll('[data-da-receipt][open]'), el => el.dataset.daReceipt));
+    const tabBody = state.tab === 'commands' ? renderCommands(state.commands, openReceipts)
         : state.tab === 'bindings' ? renderBindings(state.bindings)
             : renderEvents(state.events);
     host.innerHTML = `
@@ -475,17 +528,51 @@ function renderEvents(events) {
         </div>`).join('')}</div>`;
 }
 
-function renderCommands(commands) {
+function describeCommandResult(command) {
+    const { status, result_code: code, result, delivery_attempts: attempts } = command;
+    if (status === 'pending') {
+        return attempts > 0 ? '平台有投递记录，等待 Agent 回执。' : '等待 Agent 轮询并回执。';
+    }
+    if (status === 'expired' && (!code || code === 'COMMAND_EXPIRED')) {
+        const description = COMMAND_RESULT_CODES.COMMAND_EXPIRED[1];
+        if (result) return `${description} 平台已收到结果回传，按过期处理。`;
+        if (attempts === 0) return `${description} 平台无投递记录，请检查 Agent 的待执行指令轮询。`;
+        if (attempts > 0) return `${description} 平台记录了 ${attempts} 次投递，请检查 Agent 的执行日志与回执请求。`;
+        return description;
+    }
+    if (!code) return '未记录结果码。';
+    const known = Object.hasOwn(COMMAND_RESULT_CODES, code) && COMMAND_RESULT_CODES[code];
+    if (!known) return '未收录此结果码，请核对现场说明或守护程序日志。';
+    if (known[0] !== status) return '结果码与状态不一致，请核对现场回执。';
+    return known[1];
+}
+
+function renderCommandReceipt(command, openReceipts) {
+    const { result_message: message, result, executed_at: executedAt, status } = command;
+    // 旧的服务端超时文案无法证明现场没有执行，以投递记录和回执为准。
+    const showMessage = message && !(status === 'expired' && !result && message === '指令过期未执行');
+    const time = result?.executed_at || executedAt;
+    const details = result?.details;
+    return `${escapeHtml(describeCommandResult(command))}
+        ${showMessage ? `<p class="mt-1 text-gray-500">${escapeHtml(message)}</p>` : ''}
+        ${details || time ? `<details class="mt-1" data-da-receipt="${escapeHtml(command.command_id)}" ${openReceipts.has(command.command_id) ? 'open' : ''}>
+            <summary class="cursor-pointer text-indigo-700">回传详情</summary>
+            ${time ? `<p class="mt-1">执行时间 ${escapeHtml(fmtTime(time))}</p>` : ''}
+            ${details ? `<pre class="mt-1 whitespace-pre-wrap break-all rounded bg-gray-50 p-2">${escapeHtml(JSON.stringify(details, null, 2))}</pre>` : ''}
+        </details>` : ''}`;
+}
+
+function renderCommands(commands, openReceipts) {
     if (!commands.length) return '<div class="text-sm text-gray-400 py-4 text-center">暂无远程指令记录</div>';
     return `<div class="overflow-x-auto"><table class="glass-table"><thead><tr>
-        <th>时间</th><th>类型</th><th>状态</th><th>结果码</th><th>说明</th><th>过期时间</th><th>指令 ID</th>
+        <th>时间</th><th>类型</th><th>状态</th><th>结果码</th><th>结果说明</th><th>过期时间</th><th>指令 ID</th>
     </tr></thead><tbody>${commands.map((c) => `
         <tr>
             <td class="text-xs text-gray-500">${escapeHtml(fmtTime(c.created_at))}</td>
             <td class="font-mono text-xs">${escapeHtml(c.type)}</td>
-            <td><span class="px-2 py-0.5 rounded text-xs ${COMMAND_STATUS_CLS[c.status] || 'bg-gray-100 text-gray-600'}">${escapeHtml(c.status)}</span></td>
+            <td><span title="${escapeHtml(c.status)}" class="whitespace-nowrap px-2 py-0.5 rounded text-xs ${COMMAND_STATUS_CLS[c.status] || 'bg-gray-100 text-gray-600'}">${escapeHtml(Object.hasOwn(COMMAND_STATUS_LABELS, c.status) ? COMMAND_STATUS_LABELS[c.status] : c.status)}</span></td>
             <td class="font-mono text-xs">${escapeHtml(c.result_code || '—')}</td>
-            <td class="text-xs text-gray-600 break-all">${escapeHtml(c.result_message || '')}</td>
+            <td class="text-xs text-gray-700 break-words">${renderCommandReceipt(c, openReceipts)}</td>
             <td class="text-xs text-gray-500">${escapeHtml(fmtTime(c.expires_at))}</td>
             <td class="font-mono text-xs text-gray-400">${escapeHtml(c.command_id)}</td>
         </tr>`).join('')}</tbody></table></div>`;

@@ -13,6 +13,66 @@ const REBOUND = { agent_id: AGENT_ID, school: { code: 'REPLACE_WITH_TARGET_SCHOO
 export const DEVICE_AGENT_PREVIEW_PATH = `${OPEN}/authorization-codes/preview`;
 export const DEVICE_AGENT_REGISTER_PATH = `${OPEN}/register`;
 export const DEVICE_AGENT_SOFTWARE_STATUS_PATH = `${OPEN}/software/status`;
+const COMMAND_RESULT_PATH = `${OPEN}/commands/result`;
+
+export const COMMAND_STATUS_LABELS = {
+    pending: '待回执', succeeded: '执行成功', failed: '执行失败', rejected: '拒绝执行', expired: '已过期', cancelled: '已取消',
+};
+
+// 同时用于联调说明和指令记录。每条结果码与终态配对，避免将冲突的回执解读为成功。
+export const COMMAND_RESULT_CODES = {
+    SOFTWARE_STARTED: ['succeeded', '检测软件已启动且通过健康检查。'],
+    ALREADY_RUNNING: ['succeeded', '检测软件原已运行且健康，本次无需再启动。'],
+    SOFTWARE_STOPPED: ['succeeded', '检测软件已关闭，期望状态已设为停止。'],
+    ALREADY_STOPPED: ['succeeded', '检测软件原已停止，期望状态已设为停止。'],
+    SOFTWARE_RESTARTED: ['succeeded', '检测软件已完成重启，新进程已通过健康检查。'],
+    STATUS_REPORTED: ['succeeded', '本次状态快照已上报。实际运行状态见软件状态和最近上报时间。'],
+    MAINTENANCE_ENTERED: ['succeeded', '维护模式已生效。若指令要求同时停止软件，已确认软件停止。'],
+    MAINTENANCE_EXITED: ['succeeded', '维护模式已退出，守护程序按当前期望状态恢复监控。'],
+    TASK_RUNNING: ['rejected', '现场检测任务仍在执行，守护程序拒绝中断任务。待任务结束后再操作。'],
+    MAINTENANCE_BLOCKED: ['rejected', '守护程序处于维护模式。退出维护后再发启停、重启或唤醒指令。'],
+    STATE_BLOCKED: ['rejected', '检测软件处于人工停用状态，守护程序拒绝自动唤醒。需要恢复时使用「启动」。'],
+    START_TIMEOUT: ['failed', '启动或重启的启动阶段未在期限内达到可用状态。检查进程和本机健康检查。'],
+    STOP_TIMEOUT: ['failed', '关闭阶段未在期限内确认进程退出。检查进程；若是重启，核实当前软件状态。'],
+    STATUS_REPORT_FAILED: ['failed', '本次查询的软件状态快照未能被平台接收。检查状态上报请求与响应。'],
+    EXECUTION_ERROR: ['failed', '现场操作异常。根据回传说明和守护程序日志确认失败环节。'],
+    COMMAND_EXPIRED: ['expired', '指令到期，平台未能确认在有效期内执行成功。'],
+    CANCELLED_BY_REBIND: ['cancelled', '学校已改绑，旧绑定版本下的这条指令已失效。'],
+    CANCELLED_BY_DISABLE: ['cancelled', '守护程序已注销，待处理指令已取消。'],
+};
+
+export const COMMAND_RESULT_FIELDS = [
+    ['command_id', '必填。原样使用 GET /commands/pending 返回的指令 ID。'],
+    ['binding_version', '必填。原样使用该指令的绑定版本，类型为正整数。改绑后丢弃旧版本指令与旧回执。'],
+    ['status', '必填。succeeded 已确认达成指令目标；failed 执行或上报失败；rejected 因现场保护条件未执行；expired 已过期。pending、cancelled 由平台管理。'],
+    ['result_code', '对接必填。按下表发送大写英文结果码，最长 64 字符。'],
+    ['message', '对接必填。说明实际结果、拒绝或失败环节，最长 300 字符。'],
+    ['executed_at', '建议发送。实际操作或核实结果的时间，使用 ISO 8601 UTC。过期未执行时省略。'],
+    ['details', '建议发送。JSON 对象，序列化最长 8000 字符。可填 software_status、desired_state、api_status、task_status、process_id、maintenance_mode、stage 等实测字段。请勿填入密钥或凭据。'],
+];
+
+export const COMMAND_RESULT_BY_TYPE = [
+    ['START_SOFTWARE', '启动', '确认软件已可用且期望状态为 running。', ['SOFTWARE_STARTED', 'ALREADY_RUNNING', 'MAINTENANCE_BLOCKED', 'START_TIMEOUT', 'EXECUTION_ERROR']],
+    ['STOP_SOFTWARE', '关闭', '确认进程已停止且期望状态为 stopped。', ['SOFTWARE_STOPPED', 'ALREADY_STOPPED', 'TASK_RUNNING', 'MAINTENANCE_BLOCKED', 'STOP_TIMEOUT', 'EXECUTION_ERROR']],
+    ['RESTART_SOFTWARE', '重启', '确认原进程已退出、新进程通过健康检查。', ['SOFTWARE_RESTARTED', 'TASK_RUNNING', 'MAINTENANCE_BLOCKED', 'STOP_TIMEOUT', 'START_TIMEOUT', 'EXECUTION_ERROR']],
+    ['WAKE_SOFTWARE', '唤醒', '确认软件已可用，沿用原期望状态。', ['SOFTWARE_STARTED', 'ALREADY_RUNNING', 'STATE_BLOCKED', 'MAINTENANCE_BLOCKED', 'START_TIMEOUT', 'EXECUTION_ERROR']],
+    ['QUERY_STATUS', '刷新状态', '先调用 /software/status 并确认 accepted: true，再回执。快照可报告软件已停止或异常。', ['STATUS_REPORTED', 'STATUS_REPORT_FAILED', 'EXECUTION_ERROR']],
+    ['SET_MAINTENANCE', '进入或退出维护', '按 payload.enabled 确认维护标记。进入且 stop_software=true 时，还须确认软件已停止且期望状态为 stopped。', ['MAINTENANCE_ENTERED', 'MAINTENANCE_EXITED', 'TASK_RUNNING', 'STOP_TIMEOUT', 'EXECUTION_ERROR']],
+];
+
+export const COMMAND_RESULT_RULES = [
+    'Agent 用 X-Agent-Id 和 X-Agent-Key 轮询 GET /commands/pending，执行或拒绝后立即向 POST /commands/result 回传终态。超管下发返回 HTTP 200 或 201 时，查看响应中的状态；pending 表示等待回执。',
+    '收到过期指令时跳过执行；如需回传，使用 expired + COMMAND_EXPIRED。平台也会把到期未确认的指令置为 expired。改绑或注销取消的结果码由平台写入。',
+    'HTTP 200 和 accepted: true 表示平台已接收回执，管理页按响应中的 status 展示。超时的成功回执可能被记为 expired，已结束指令的冲突回执返回 409 COMMAND_RESULT_CONFLICT。超管下发被拒绝时，查看「HTTP 请求错误码」。',
+    '按 command_id 持久化执行记录和原回执，网络重试时原样重传，避免重复操作。启停、重启或维护状态变化后，另发 /software/status 更新页面当前状态；/heartbeat 继续独立发送。',
+    '管理页同时显示中文状态、原始结果码和说明。旧版回执缺少结果码，或回传了未收录的结果码时，页面仍展示平台状态和原始说明。',
+];
+
+export const COMMAND_RESULT_PAYLOADS = [
+    ['重启成功', { command_id: COMMAND_ID, binding_version: 1, status: 'succeeded', result_code: 'SOFTWARE_RESTARTED', message: '新进程已启动，API 健康检查通过', details: { software_status: 'running', api_status: 'healthy', process_id: 13002 } }],
+    ['关闭被拒绝', { command_id: COMMAND_ID, binding_version: 1, status: 'rejected', result_code: 'TASK_RUNNING', message: '检测任务进行中，未关闭软件', details: { task_status: 'running' } }],
+    ['启动超时', { command_id: COMMAND_ID, binding_version: 1, status: 'failed', result_code: 'START_TIMEOUT', message: '等待本机 API 就绪超时', details: { stage: 'start', api_status: 'unreachable' } }],
+];
 
 const OPEN_EXAMPLES = [
     {
@@ -57,10 +117,10 @@ const OPEN_EXAMPLES = [
         note: '可先由超管下发查询状态指令。commands 为空表示暂无待执行指令。尚未回执的指令可重复出现，按 command_id 去重执行。',
     },
     {
-        title: '提交指令回执', method: 'POST', path: `${OPEN}/commands/result`, auth: 'agent',
-        body: { command_id: COMMAND_ID, binding_version: 1, status: 'succeeded', result_code: 'STATUS_REPORTED' },
+        title: '提交指令回执', method: 'POST', path: COMMAND_RESULT_PATH, auth: 'agent',
+        body: { command_id: COMMAND_ID, binding_version: 1, status: 'succeeded', result_code: 'STATUS_REPORTED', message: '现场状态快照已被平台接收', details: { software_status: 'stopped', process_id: null, task_status: 'idle' } },
         status: 200, response: { accepted: true, status: 'succeeded' },
-        note: 'command_id 和 binding_version 取自轮询响应。重传保持原结果，冲突回执返回 409 COMMAND_RESULT_CONFLICT。以回执返回的 status 为准。',
+        note: '本例先完成 /software/status 上报，再回传 QUERY_STATUS 的结果。其他指令请按「指令回传与结果解读」选择 status 和 result_code。',
     },
 ];
 
@@ -107,7 +167,7 @@ const ADMIN_EXAMPLES = [
     },
     {
         title: '查看指令历史', method: 'GET', path: `${ADMIN_AGENT}/commands`, query: '?limit=10',
-        status: 200, response: { items: [{ command_id: COMMAND_ID, type: 'QUERY_STATUS', status: 'succeeded' }], total: 1 },
+        status: 200, response: { items: [{ command_id: COMMAND_ID, type: 'QUERY_STATUS', status: 'succeeded', result_code: 'STATUS_REPORTED', result_message: '现场状态快照已被平台接收', delivery_attempts: 1 }], total: 1 },
         note: '下发成功时指令为 pending，现场执行结果由状态和回执确认。',
     },
     {

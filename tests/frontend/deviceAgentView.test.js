@@ -168,6 +168,50 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         expect(host.querySelector('#daDetailPanel').textContent).toContain('cmd_abcdef');
     });
 
+    test('指令记录解读成功、拒绝、失败、过期和历史回执，并保留回传详情', async () => {
+        const cases = [
+            ['succeeded', 'SOFTWARE_STARTED', {}, '检测软件已启动且通过健康检查'],
+            ['rejected', 'TASK_RUNNING', { result: { details: { task_status: 'running', reason: '<img src=x>' } } }, '守护程序拒绝中断任务'],
+            ['failed', 'START_TIMEOUT', {}, '未在期限内达到可用状态'],
+            ['expired', 'COMMAND_EXPIRED', { delivery_attempts: 0, result_message: '指令过期未执行' }, '平台无投递记录'],
+            ['expired', 'COMMAND_EXPIRED', { delivery_attempts: 1 }, '检查 Agent 的执行日志与回执请求'],
+            ['cancelled', 'CANCELLED_BY_REBIND', {}, '旧绑定版本下的这条指令已失效'],
+            ['succeeded', 'LEGACY_RESULT', {}, '未收录此结果码'],
+            ['succeeded', null, {}, '未记录结果码'],
+            ['failed', 'SOFTWARE_STARTED', {}, '结果码与状态不一致'],
+            ['pending', null, { delivery_attempts: 1 }, '平台有投递记录，等待 Agent 回执'],
+        ];
+        const items = cases.map(([status, result_code, extra], index) => ({
+            ...COMMAND, command_id: `cmd_${index}`, status, result_code, result_message: '现场原说明', ...extra,
+        }));
+        global.fetch = mockFetch({ handle: async url => url.includes('/commands?') ? {
+            ok: true, status: 200, json: async () => ({ items, total: items.length }),
+        } : null }).fn;
+        initDeviceAgentAdminView({ API_BASE: '', authHeaders: () => ({}), notify });
+        await flush(60);
+        const host = document.getElementById('adminViewDeviceAgent');
+        host.querySelector('[data-da-act="select-agent"]').click();
+        await flush(60);
+        const detail = host.querySelector('#daDetailPanel');
+        detail.querySelector('[data-da-tab="commands"]').click();
+        const rows = detail.querySelectorAll('tbody tr');
+        expect(rows).toHaveLength(cases.length);
+        cases.forEach(([, code, , expected], index) => {
+            expect(rows[index].cells[3].textContent).toBe(code || '—');
+            expect(rows[index].cells[4].textContent).toContain(expected);
+        });
+        expect(rows[0].cells[2].textContent).toBe('执行成功');
+        expect(rows[3].textContent).not.toContain('指令过期未执行');
+        expect(rows[6].cells[4].textContent).toContain('现场原说明');
+        const receipt = rows[1].querySelector('details');
+        expect(receipt.textContent).toContain('<img src=x>');
+        expect(receipt.querySelector('img')).toBeNull();
+        receipt.open = true;
+        detail.querySelector('[data-da-act="refresh-detail"]').click();
+        await flush(60);
+        expect(detail.querySelector('[data-da-receipt="cmd_1"]').open).toBe(true);
+    });
+
     test('绑定授权码：选择学校加载列表、提交生成（默认 24h）展示一次性明文并支持撤销', async () => {
         const { fn, calls } = mockFetch();
         global.fetch = fn;
@@ -216,6 +260,10 @@ describe('deviceAgentView (超管一级菜单·设备守护/维护程序)', () =
         expect(md).toContain('Agent 在线状态由 `/heartbeat` 单独更新');
         expect(md).toContain('| `VALIDATION_ERROR` | 413 |');
         expect(md).toContain('AUTHORIZATION_CODE_USED');
+        expect(md).toContain('## 8. 指令回传与结果解读');
+        expect(md).toContain('`TASK_RUNNING` | `rejected`（拒绝执行）');
+        expect(md).toContain('`STATUS_REPORT_FAILED` | `failed`（执行失败）');
+        expect(md).toContain('"result_code": "SOFTWARE_RESTARTED"');
         const blocks = md.split(/^#### /m).slice(1);
         expect(blocks).toHaveLength(24);
         for (const [method, path, title] of DEVICE_AGENT_ENDPOINTS) {

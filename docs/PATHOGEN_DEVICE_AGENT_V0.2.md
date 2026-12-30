@@ -530,16 +530,18 @@ curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorizatio
 }
 ```
 
-状态枚举：`succeeded` / `failed` / `rejected` / `expired`（Agent 未执行即过期；服务端也可自行将超时未回执置 `expired`）。
+对接时每条指令回传 `command_id`、`binding_version`、`status`、`result_code` 和 `message`。前两个字段取自待执行指令。结果码使用 §4.5 约定的大写英文码（最长 64 字符），说明填写实际结果或失败环节（最长 300 字符）。建议带 `executed_at`（实际操作或核实结果的 ISO 8601 UTC 时间，未执行即过期时省略）和 `details`（最多 8000 字符的 JSON 对象，填写实测状态或诊断信息）。平台仍接收旧版缺少结果码或使用自定义码的回执。
 
-响应 `200`：`{ "accepted": true, "server_time": "..." }`。
+Agent 回传终态为 `succeeded`（已确认达成目标）、`failed`（执行或上报失败）、`rejected`（现场保护条件阻止执行）或 `expired`（指令已过期，使用 `COMMAND_EXPIRED`）。`pending` 和 `cancelled` 由平台管理。
+
+响应 `200`：`{ "accepted": true, "status": "succeeded", "server_time": "..." }`。以返回的 `status` 判断记录的终态。幂等重传还返回 `idempotent: true`。
 
 规则：
 - `command_id` 必须属于该 Agent；`binding_version` 必须与指令及 Agent 当前绑定一致，否则 `409`；
-- 已是终态（succeeded/failed/rejected/expired/cancelled）：**同结果重复回执幂等返回 200**；不同结果返回 `409 COMMAND_RESULT_CONFLICT` 并记录审计，不覆盖首次结果；
-- 若服务端当前时间已超过 `expires_at` 而 Agent 回报 `succeeded`：标记 `expired`（或 `failed` + 原因 `COMMAND_EXPIRED`），**不计为成功执行**并记录告警（Agent 侧不应发生；用于兜底防"过期指令误执行"）；
+- 按 `command_id` 持久化执行记录，同一指令只执行一次，传输失败时重传原回执。已记录的终态按 `status` 和 `result_code` 判断是否幂等，已有 `expired` 时按状态判断。冲突回执返回 `409 COMMAND_RESULT_CONFLICT`，保留首次结果；已改绑取消的指令返回 `409 BINDING_CHANGED`；
+- 超时后收到 `succeeded` 时，若指令仍是 `pending`，服务端记录 `expired` 和 `COMMAND_EXPIRED`。若已被平台标记过期，迟到的成功回执会与现有终态冲突。过期记录表示平台未确认在有效期内执行成功，结合投递次数和现场日志排查；
 - 更新 `DeviceAgentCommand`（finished_at、result）→ 写审计 → 按指令类型触发钉钉（启动成功/失败、主动关闭等）；
-- 指令状态以 `commands/result` 为准；`software/status` 下一次上报反映最终运行态。
+- 指令状态以 `commands/result` 为准。操作引起的软件状态变化另用 `software/status` 立即上报。查询指令先提交当前状态快照，收到 `accepted: true` 后再回传 `succeeded` / `STATUS_REPORTED`，快照可以是运行、停止或异常。心跳继续独立发送。
 
 ### 4.4 管理端接口（平台内部，超管 JWT；供管理页使用）
 
@@ -625,17 +627,19 @@ curl -i 'https://foodsentinel.digifluidic.com/api/open/device-agent/authorizatio
 
 ### 4.5 指令类型语义
 
-| 指令 | 语义 | 对 `desired_state`/维护的影响 | 主要结果码（`result_code`） |
-|---|---|---|---|
-| `WAKE_SOFTWARE` | 确保检测软件已启动且可用（自动任务/看板唤醒用，不改变人工停用语义） | 不改变 `desired_state`；`maintenance=true` 或 `desired_state=stopped` 时拒绝 | `SOFTWARE_STARTED`/`ALREADY_RUNNING`/`STATE_BLOCKED`/`MAINTENANCE_BLOCKED`/`START_TIMEOUT` |
-| `START_SOFTWARE` | 远程启动检测软件并设为期望运行 | `desired_state → running`（先要求非维护） | `SOFTWARE_STARTED`/`ALREADY_RUNNING`/`MAINTENANCE_BLOCKED`/`START_TIMEOUT` |
-| `STOP_SOFTWARE` | 安全关闭检测软件并持久化为人工停用 | `desired_state → stopped`；任务运行中拒绝 | `SOFTWARE_STOPPED`/`ALREADY_STOPPED`/`TASK_RUNNING`/`STOP_TIMEOUT` |
-| `RESTART_SOFTWARE` | 安全关闭后重新启动并保持期望运行 | 保持/恢复 `desired_state=running`（维护模式下拒绝） | `SOFTWARE_RESTARTED`/`TASK_RUNNING`/`MAINTENANCE_BLOCKED`/`STOP_TIMEOUT`/`START_TIMEOUT` |
-| `QUERY_STATUS` | 立即回传一次完整软件状态快照（供管理页刷新） | 无 | `STATUS_REPORTED` |
-| `SET_MAINTENANCE` | 进入/退出维护模式；`payload: {enabled, stop_software?}`；进入后禁用自动恢复/自动唤醒，`stop_software=true` 时按安全规则停止软件 | 维护标记；不改变 desired_state（若同时 stop 则需写 stopped? 明确：`stop_software=true` 仅在安全条件下执行并同时把 desired_state=stopped） | `MAINTENANCE_ENTERED`/`MAINTENANCE_EXITED`/`TASK_RUNNING` |
+| 指令 | 成功判据 | `succeeded` | `rejected` | `failed` |
+|---|---|---|---|---|
+| `WAKE_SOFTWARE` | 软件已可用，沿用原期望状态 | `SOFTWARE_STARTED` / `ALREADY_RUNNING` | `STATE_BLOCKED`（人工停用） / `MAINTENANCE_BLOCKED` | `START_TIMEOUT` |
+| `START_SOFTWARE` | 软件已可用，期望状态为 `running` | `SOFTWARE_STARTED` / `ALREADY_RUNNING` | `MAINTENANCE_BLOCKED` | `START_TIMEOUT` |
+| `STOP_SOFTWARE` | 进程已停止，期望状态为 `stopped` | `SOFTWARE_STOPPED` / `ALREADY_STOPPED` | `TASK_RUNNING` / `MAINTENANCE_BLOCKED` | `STOP_TIMEOUT` |
+| `RESTART_SOFTWARE` | 原进程已退出，新进程通过健康检查，期望运行 | `SOFTWARE_RESTARTED` | `TASK_RUNNING` / `MAINTENANCE_BLOCKED` | `STOP_TIMEOUT` / `START_TIMEOUT` |
+| `QUERY_STATUS` | `/software/status` 已接受当前快照 | `STATUS_REPORTED` | — | `STATUS_REPORT_FAILED` |
+| `SET_MAINTENANCE` | 已应用 `payload.enabled`。进入时若 `stop_software=true`，已确认停止且期望状态为 `stopped` | `MAINTENANCE_ENTERED` / `MAINTENANCE_EXITED` | `TASK_RUNNING`（要求停止且有任务） | `STOP_TIMEOUT` |
+
+各类指令统一用 `failed` / `EXECUTION_ERROR` 报告没有专用码的执行异常，并在 `message` 说明失败环节。`START_TIMEOUT` 表示启动阶段未在期限内达到可用状态，`STOP_TIMEOUT` 表示关闭阶段未及时确认进程退出。管理端下发阶段的 `409 TASK_RUNNING_BLOCKED` 等见 §4.6；指令已下发后仍须由 Agent 按现场状态检查保护条件，拒绝时通过回执发送 `rejected` 和对应结果码。
 
 - 指令 TTL 默认 120 秒（`command_ttl_seconds`，后台可配）。过期未执行 → 服务端置 `expired`，不再下发；Agent 也不执行。
-- 指令状态机：`pending → succeeded | failed | rejected | expired | cancelled`；`cancelled` 由改绑/注销/超级用户撤销触发。
+- 指令状态机：`pending → succeeded | failed | rejected | expired | cancelled`。改绑或注销分别由平台写入 `CANCELLED_BY_REBIND`、`CANCELLED_BY_DISABLE`。管理页「指令记录」展示状态、原始结果码、中文解读和回传说明，可展开实测详情。网页对接说明和导出 MD 提供回传示例。
 - `payload` 按类型约定（默认 `{}`），不允许携带任意 shell 命令/脚本；**只允许固定枚举指令**，避免远程执行任意代码。
 
 ### 4.6 错误码（接口二）
